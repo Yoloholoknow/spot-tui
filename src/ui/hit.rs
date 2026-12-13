@@ -55,20 +55,20 @@ pub enum OverlayAction {
 }
 
 /// Rects registered this frame; later registrations sit on top.
-// Wired in Task 3/4.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct Hits {
     entries: Vec<(Rect, Action)>,
 }
 
-// Wired in Task 3/4.
-#[allow(dead_code)]
 impl Hits {
+    // Wired in Task 4.
+    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.entries.clear();
     }
 
+    // Wired in Task 4.
+    #[allow(dead_code)]
     pub fn add(&mut self, rect: Rect, action: Action) {
         self.entries.push((rect, action));
     }

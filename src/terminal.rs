@@ -1,7 +1,9 @@
 //! Terminal setup and quirks: raw mode / alternate screen lifecycle, tmux
 //! zoom, and detecting which graphics protocol album art can use.
 
-use crossterm::event::{DisableFocusChange, EnableFocusChange};
+use crossterm::event::{
+    DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -15,13 +17,19 @@ pub struct TerminalGuard;
 impl TerminalGuard {
     pub fn new() -> std::io::Result<Self> {
         enable_raw_mode()?;
-        execute!(stdout(), EnterAlternateScreen, EnableFocusChange)?;
+        execute!(
+            stdout(),
+            EnterAlternateScreen,
+            EnableFocusChange,
+            EnableMouseCapture
+        )?;
         Ok(Self)
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = stdout().execute(DisableMouseCapture);
         let _ = disable_raw_mode();
         let _ = stdout().execute(DisableFocusChange);
         let _ = stdout().execute(LeaveAlternateScreen);
@@ -31,6 +39,7 @@ impl Drop for TerminalGuard {
 /// Hands the terminal back to the shell for a moment (sign-in prints a link and
 /// waits in the normal screen). Pair with [`resume_tui`].
 pub fn suspend_tui() {
+    let _ = stdout().execute(DisableMouseCapture);
     let _ = disable_raw_mode();
     let _ = stdout().execute(DisableFocusChange);
     let _ = stdout().execute(LeaveAlternateScreen);
@@ -38,7 +47,12 @@ pub fn suspend_tui() {
 
 pub fn resume_tui() -> std::io::Result<()> {
     enable_raw_mode()?;
-    execute!(stdout(), EnterAlternateScreen, EnableFocusChange)
+    execute!(
+        stdout(),
+        EnterAlternateScreen,
+        EnableFocusChange,
+        EnableMouseCapture
+    )
 }
 
 /// Restores the terminal before the default hook prints, so a panic message
@@ -46,6 +60,7 @@ pub fn resume_tui() -> std::io::Result<()> {
 pub fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let _ = stdout().execute(DisableMouseCapture);
         let _ = disable_raw_mode();
         let _ = stdout().execute(LeaveAlternateScreen);
         default_hook(info);

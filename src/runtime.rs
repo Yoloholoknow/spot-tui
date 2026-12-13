@@ -4,7 +4,7 @@
 
 use crate::config::{self, Config};
 use crate::covers::{fetch_cover, prefetch_next_track};
-use crate::input::{self, KeyCtx};
+use crate::input::{self, Clicks, KeyCtx};
 use crate::lyrics::pipeline::{LyricsPipeline, TrackMeta};
 use crate::lyrics::romanizer::Romanizer;
 use crate::lyrics::spicy::SpicyClient;
@@ -482,6 +482,7 @@ impl Runtime {
     /// most one terminal event.
     fn run_session(&mut self, conn: &mut Connection) -> std::io::Result<LoopExit> {
         self.app.username = Some(conn.session.username());
+        let mut clicks = Clicks::default();
         loop {
             if conn.task.is_finished() {
                 log::warn!("Spirc task ended, the Connect session dropped; reconnecting");
@@ -516,24 +517,35 @@ impl Runtime {
                     self.images.sized_covers.clear();
                     self.images.big_lyrics.invalidate();
                 }
-                Event::Key(key) => {
+                ev @ (Event::Key(_) | Event::Mouse(_)) => {
+                    // The registry from the last draw; borrowed apart from
+                    // `scroll`, then put back so the next draw rebuilds it.
+                    let hits = std::mem::take(&mut self.scroll.hits);
                     let mut ctx = KeyCtx {
                         app: &mut self.app,
                         svc: &self.svc,
                         spirc: &conn.spirc,
                         tracker: &self.tracker,
                         scroll: &mut self.scroll,
+                        hits: &hits,
+                        clicks: &mut clicks,
                         romanizer: &mut self.romanizer,
                         generation: self.generation,
                         confirm_quit: self.cfg.confirm_quit,
                         quit: false,
                         sign_out: false,
                     };
-                    input::handle_key(&mut ctx, key);
-                    if ctx.quit {
+                    match ev {
+                        Event::Key(key) => input::handle_key(&mut ctx, key),
+                        Event::Mouse(m) => input::handle_mouse(&mut ctx, m),
+                        _ => {}
+                    }
+                    let (quit, sign_out) = (ctx.quit, ctx.sign_out);
+                    self.scroll.hits = hits;
+                    if quit {
                         return Ok(LoopExit::Quit);
                     }
-                    if ctx.sign_out {
+                    if sign_out {
                         return Ok(LoopExit::SignOut);
                     }
                 }

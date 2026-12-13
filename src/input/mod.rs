@@ -13,6 +13,7 @@ mod browse;
 mod common;
 mod library;
 mod lists;
+mod mouse;
 mod now_playing;
 mod overlays;
 mod playlist_detail;
@@ -25,9 +26,11 @@ use crate::player::{cycle_repeat, cycle_shuffle};
 use crate::position::PositionTracker;
 use crate::services::Services;
 use crate::state::{AppState, ConfirmAction, Focus, ListFilter, PendingConfirm, QuickJump, Screen};
-use crate::ui::ScrollState;
+use crate::ui::{Hits, ScrollState};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use librespot_connect::Spirc;
+
+pub use self::mouse::{Clicks, handle_mouse};
 
 /// Everything a key handler may read or change, borrowed field by field from
 /// the main loop.
@@ -37,6 +40,10 @@ pub struct KeyCtx<'a> {
     pub spirc: &'a Spirc,
     pub tracker: &'a PositionTracker,
     pub scroll: &'a mut ScrollState,
+    /// Hit registry from the last draw (taken out of `scroll` for the call).
+    pub hits: &'a Hits,
+    /// Double-click detector state, kept across events.
+    pub clicks: &'a mut Clicks,
     pub romanizer: &'a mut Romanizer,
     /// Generation of the track currently playing, for starting romanization.
     pub generation: u64,

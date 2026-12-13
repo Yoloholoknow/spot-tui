@@ -17,6 +17,7 @@ use self::art::*;
 pub use self::big_lyrics::BigLyrics;
 use self::big_lyrics::{Anchor, render_big_lyrics};
 use self::help::*;
+pub use self::hit::{Action, Hits};
 pub use self::lyrics_view::word_sweep_active;
 use self::lyrics_view::*;
 use self::now_playing::*;

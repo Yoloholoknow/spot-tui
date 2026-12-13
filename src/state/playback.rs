@@ -94,25 +94,6 @@ impl ShuffleMode {
     }
 }
 
-/// The playbar's shuffle and repeat toggles. Every glyph is drawn in every
-/// state; the `bool` says whether it is on (accent) or off (dim), and the
-/// caller colours it. The readout is a fixed width so the title's truncation
-/// point doesn't jump as modes change. Smart shuffle is a state of shuffle,
-/// not a separate toggle: its sparkle sits in the gap between the two
-/// toggles and only lights while shuffle is on.
-pub fn playback_modes(shuffle: bool, smart: bool, repeat: RepeatMode) -> [(&'static str, bool); 3] {
-    let repeat_glyph = match repeat {
-        RepeatMode::Track => "\u{21bb}1",
-        RepeatMode::Off | RepeatMode::Context => "\u{21bb} ",
-    };
-    let smart = shuffle && smart;
-    [
-        ("\u{21c4}", shuffle),
-        (if smart { "\u{2726}" } else { " " }, smart),
-        (repeat_glyph, repeat != RepeatMode::Off),
-    ]
-}
-
 pub enum LyricsState {
     Idle,
     /// The Connect session dropped (network, sleep) and is being
@@ -206,74 +187,6 @@ mod shuffle_mode_tests {
                 .status_label()
                 .starts_with("smart shuffle on")
         );
-    }
-}
-
-#[cfg(test)]
-mod playback_modes_tests {
-    use super::*;
-
-    #[test]
-    fn both_glyphs_are_always_present_even_with_everything_off() {
-        let [shuffle, smart, repeat] = playback_modes(false, false, RepeatMode::Off);
-        assert_eq!(shuffle, ("\u{21c4}", false));
-        assert_eq!(smart, (" ", false));
-        assert_eq!(repeat, ("\u{21bb} ", false));
-    }
-
-    #[test]
-    fn shuffle_lights_up_on_its_own() {
-        let [shuffle, smart, repeat] = playback_modes(true, false, RepeatMode::Off);
-        assert!(shuffle.1);
-        assert!(!smart.1);
-        assert!(!repeat.1);
-    }
-
-    #[test]
-    fn smart_shuffle_fills_the_gap_between_the_toggles_with_a_lit_sparkle() {
-        let [shuffle, smart, _] = playback_modes(true, true, RepeatMode::Off);
-        assert!(shuffle.1, "smart shuffle is still shuffle");
-        assert_eq!(smart, ("\u{2726}", true));
-    }
-
-    #[test]
-    fn the_sparkle_needs_shuffle_itself_to_be_on() {
-        // A stale smart flag with shuffle off must not draw a sparkle.
-        let [_, smart, _] = playback_modes(false, true, RepeatMode::Off);
-        assert_eq!(smart, (" ", false));
-    }
-
-    #[test]
-    fn repeat_album_and_repeat_song_are_both_active_but_only_song_gets_the_one() {
-        let [_, _, context] = playback_modes(false, false, RepeatMode::Context);
-        let [_, _, track] = playback_modes(false, false, RepeatMode::Track);
-        assert_eq!(context, ("\u{21bb} ", true));
-        assert_eq!(track, ("\u{21bb}1", true));
-    }
-
-    #[test]
-    fn the_readout_is_the_same_width_in_every_state() {
-        // A fixed-width readout is what lets the playbar reserve its room
-        // once -- otherwise the track title's truncation point would jump
-        // every time shuffle or repeat changed.
-        let width = |shuffle, smart, repeat| {
-            playback_modes(shuffle, smart, repeat)
-                .iter()
-                .map(|(text, _)| text.chars().count())
-                .sum::<usize>()
-        };
-        let expected = width(false, false, RepeatMode::Off);
-        for shuffle in [false, true] {
-            for smart in [false, true] {
-                for repeat in [RepeatMode::Off, RepeatMode::Context, RepeatMode::Track] {
-                    assert_eq!(
-                        width(shuffle, smart, repeat),
-                        expected,
-                        "shuffle={shuffle} smart={smart} repeat={repeat:?}"
-                    );
-                }
-            }
-        }
     }
 }
 

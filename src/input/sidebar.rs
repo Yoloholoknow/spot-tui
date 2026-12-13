@@ -9,14 +9,10 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 pub fn handle(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
     match key.code {
-        // `?`, `f` and `l` hand focus to the main pane like every other
+        // `?` and `l` hand focus to the main pane like every other
         // sidebar activation; without that, Esc would do nothing in Help.
         KeyCode::Char('?') => {
             ctx.app.nav.push(Screen::Help);
-            ctx.app.nav.focus = Focus::Main;
-        }
-        KeyCode::Char('f') => {
-            common::toggle_or_enter_fullscreen(ctx);
             ctx.app.nav.focus = Focus::Main;
         }
         KeyCode::Char('l') => {

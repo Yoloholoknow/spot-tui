@@ -2,8 +2,8 @@
 //! cell under the pointer against the last frame's hit registry, and dispatch.
 
 use super::{KeyCtx, common, go_to_screen, now_playing, sidebar};
-use crate::player::{cycle_repeat, cycle_shuffle, skip_to_queue_row};
-use crate::state::{AppState, Fetch, Screen};
+use crate::player::{cycle_repeat, cycle_shuffle, seek_target_ms, skip_to_queue_row};
+use crate::state::{AppState, Fetch, LyricsState, Screen};
 use crate::ui::Action;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
@@ -92,6 +92,25 @@ fn seek_to(ctx: &mut KeyCtx<'_>, f: f32) {
     }
 }
 
+/// Where a click on synced lyric line `index` seeks: that line's timestamp,
+/// clamped to the track like every other seek (`seek_target_ms`). `None` for an
+/// unknown duration, a sheet without timestamps, or a line that is gone.
+fn line_seek_target(app: &AppState, index: usize) -> Option<u32> {
+    let LyricsState::Synced(lines) = &app.lyrics else {
+        return None;
+    };
+    let line = lines.get(index)?;
+    let duration_ms = app.duration.as_millis() as i64;
+    if duration_ms <= 0 {
+        return None;
+    }
+    Some(seek_target_ms(
+        line.timestamp.as_millis() as i64,
+        0,
+        duration_ms,
+    ))
+}
+
 /// What a gesture means for the seek bar.
 #[derive(Debug, PartialEq)]
 enum SeekStep {
@@ -169,6 +188,11 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
         Action::ToggleShuffle => cycle_shuffle(ctx.app, ctx.spirc),
         Action::ToggleRepeat => cycle_repeat(ctx.app, ctx.spirc),
         Action::PlayQueueRow(i) => skip_to_queue_row(ctx.spirc, i),
+        Action::SeekToLine(i) => {
+            if let Some(target) = line_seek_target(ctx.app, i) {
+                let _ = ctx.spirc.set_position_ms(target);
+            }
+        }
         Action::OpenPlaylist(uri) => {
             let playlist = match &ctx.app.library.playlists {
                 Fetch::Ready(items) => items.iter().find(|p| p.uri == uri).cloned(),
@@ -288,6 +312,27 @@ mod tests {
             seek_step(&mut app, Some(&Action::Next), Gesture::Click),
             SeekStep::Pass
         );
+    }
+
+    #[test]
+    fn a_lyric_line_seeks_to_its_own_timestamp_clamped() {
+        use crate::lyrics::LyricLine;
+        let line = |secs: u64| LyricLine {
+            timestamp: Duration::from_secs(secs),
+            text: "x".into(),
+            words: Vec::new(),
+        };
+        let mut app = app();
+        app.lyrics = LyricsState::Synced(vec![line(0), line(12), line(400)]);
+        // Unknown duration: never seek.
+        assert_eq!(line_seek_target(&app, 1), None);
+        app.duration = Duration::from_secs(300);
+        assert_eq!(line_seek_target(&app, 0), Some(0));
+        assert_eq!(line_seek_target(&app, 1), Some(12_000));
+        assert_eq!(line_seek_target(&app, 2), Some(300_000), "clamped");
+        assert_eq!(line_seek_target(&app, 3), None, "no such line");
+        app.lyrics = LyricsState::Plain("x".into());
+        assert_eq!(line_seek_target(&app, 0), None, "unsynced");
     }
 
     #[test]

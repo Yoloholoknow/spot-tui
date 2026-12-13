@@ -45,7 +45,6 @@ pub struct AppState {
     /// sheet with nothing to romanize). Cleared with `lyrics` on track change.
     pub romanized_lines: Option<Vec<Option<crate::lyrics::romanize::RomanLine>>>,
     pub current_line: Option<usize>,
-    pub fullscreen: bool,
     /// `None`: no track loaded (not the same as disconnected). `Some(true)`
     /// playing, `Some(false)` paused, so "broken" and "paused" look different.
     pub playing: Option<bool>,
@@ -145,7 +144,6 @@ impl AppState {
             romanize_lyrics,
             romanized_lines: None,
             current_line: None,
-            fullscreen: false,
             playing: None,
             position: Duration::ZERO,
             word_sync_lead: Duration::ZERO,

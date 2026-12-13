@@ -41,10 +41,6 @@ pub(super) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("b", "open / close the playlists drawer"),
             ("\\", "show / hide the now-playing panel"),
             (
-                "f",
-                "fullscreen Now Playing/lyrics -- jumps there from anywhere; toggles off if already there",
-            ),
-            (
                 "Ctrl+P",
                 "quick jump -- search any playlist/liked track/artist/album/device/screen by name and jump straight to it (or choose Sign out) (works even mid-query on Search; press again to close)",
             ),

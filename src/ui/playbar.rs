@@ -1,51 +1,5 @@
 use super::*;
 
-/// Play state, time, volume and the shuffle/repeat toggles, for the Now Playing
-/// layouts.
-pub(super) fn status_line(app: &AppState) -> Line<'static> {
-    // Words, not `playback_modes`' glyphs: those are a single small cell each,
-    // too easy to miss on a screen this big. On is bold accent, off is dim.
-    let [shuffle, smart, repeat] = playback_modes(app.shuffle, app.smart_shuffle, app.repeat);
-    let liked = app.current_track_liked() == Some(true);
-    let style = |on: bool| {
-        if on {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(DIM)
-        }
-    };
-    let shuffle_label = if smart.1 {
-        "shuffle \u{2726}"
-    } else {
-        "shuffle"
-    };
-    let repeat_label = if repeat.0.contains('1') {
-        "repeat 1"
-    } else {
-        "repeat"
-    };
-    Line::from(vec![
-        Span::raw(format!(
-            "{} {}   {}   ",
-            playing_icon(app),
-            time_readout(app),
-            volume_readout(app)
-        )),
-        Span::styled(shuffle_label, style(shuffle.1)),
-        Span::raw(" "),
-        Span::styled(repeat_label, style(repeat.1)),
-        Span::raw(" "),
-        Span::styled(
-            if liked {
-                "\u{2665} liked"
-            } else {
-                "\u{2661} like"
-            },
-            style(liked),
-        ),
-    ])
-}
-
 /// The playing title, with the smart-shuffle sparkle when the track was added
 /// by smart shuffle (so it is clear it is not in the playlist yet).
 pub(super) fn marked_title(app: &AppState, title: &str) -> String {
@@ -91,58 +45,11 @@ pub(super) fn header(app: &AppState, max_chars: usize) -> String {
     }
 }
 
-pub(super) fn playing_icon(app: &AppState) -> &'static str {
-    match app.playing {
-        Some(true) => "\u{25b6}",  // ▶
-        Some(false) => "\u{23f8}", // ⏸
-        None => "\u{22ef}",        // ⋯ (no track loaded yet)
-    }
-}
-
-pub(super) fn time_readout(app: &AppState) -> String {
-    format!(
-        "{} / {}",
-        format_mmss(app.position),
-        format_mmss(app.duration)
-    )
-}
-
-/// Plain text, not an emoji/icon: an emoji here would often be
-/// double-width and throw off column alignment in the header row,
-/// unlike the single-width play/pause glyphs used elsewhere.
-pub(super) fn volume_readout(app: &AppState) -> String {
-    let percent = (app.volume as u32 * 100) / u16::MAX as u32;
-    format!("vol {percent}%")
-}
-
 pub(super) fn progress_ratio(app: &AppState) -> f64 {
     if app.duration.is_zero() {
         return 0.0;
     }
     (app.position.as_secs_f64() / app.duration.as_secs_f64()).clamp(0.0, 1.0)
-}
-
-pub(super) fn progress_gauge(app: &AppState) -> Gauge<'static> {
-    let color = if app.playing == Some(false) {
-        DIM // frozen/paused reads as visually "asleep"
-    } else {
-        ACCENT
-    };
-    Gauge::default()
-        .gauge_style(Style::default().fg(color))
-        .label("")
-        .ratio(progress_ratio(app))
-}
-
-/// Same gauge with a border, for the fullscreen layouts. Unbordered, a gauge at
-/// low progress is nearly all background and reads as a tiny square; the border
-/// always outlines the whole capsule.
-pub(super) fn progress_gauge_bordered(app: &AppState) -> Gauge<'static> {
-    progress_gauge(app).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(DIM)),
-    )
 }
 
 #[cfg(test)]

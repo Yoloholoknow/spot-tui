@@ -1,5 +1,6 @@
 //! ratatui rendering: the shell (icon rail, main area, now-playing panel,
-//! bottom bar; see `shell`), and the fullscreen Now Playing layout.
+//! bottom bar; see `shell`) around the screen on show; Now Playing's main area
+//! is the lyric Stage (`now_playing`).
 
 mod art;
 mod big_lyrics;
@@ -18,7 +19,7 @@ mod theme;
 
 use self::art::*;
 pub use self::big_lyrics::BigLyrics;
-use self::big_lyrics::{Anchor, render_big_lyrics};
+use self::big_lyrics::render_big_lyrics;
 use self::bottom::*;
 use self::help::*;
 pub use self::hit::{Action, Hits};
@@ -40,7 +41,7 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph, Wrap,
+    Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
 };
 use std::time::Duration;
 
@@ -81,10 +82,9 @@ pub struct ScrollState {
 /// `cover_image` is the playing track's decoded cover with its URI.
 /// `sized_covers` caches the protocol-encoded image per `(uri, width, height)`,
 /// built lazily by `render_art`. A single shared protocol would re-encode and,
-/// on Kitty, fully retransmit the image whenever its render size changed, and the
-/// compact and fullscreen layouts use different sizes, so every `f` toggle lagged
-/// and could corrupt the display. One entry per size seen avoids that after the
-/// first visit to each.
+/// on Kitty, fully retransmit the image whenever its render size changed, so
+/// every resize (or a cover shown at two sizes) lagged and could corrupt the
+/// display. One entry per size seen avoids that after the first visit to each.
 #[derive(Default)]
 pub struct ImageState {
     pub picker: Option<ratatui_image::picker::Picker>,
@@ -112,8 +112,8 @@ pub struct ImageState {
 pub const STARTUP_RETRANSMIT_DELAY: std::time::Duration = std::time::Duration::from_millis(2000);
 
 /// How many `(track, size)` encoded protocols `ImageState` keeps: more than the
-/// handful of sizes a session produces (compact, fullscreen, stacked), so
-/// eviction is rare.
+/// handful of sizes a session produces (panel cover, resizes), so eviction is
+/// rare.
 pub const SIZED_COVER_CACHE_CAP: usize = 4;
 
 pub const STARTUP_SPINNER: [char; 10] = [
@@ -208,17 +208,6 @@ pub fn render(
 ) {
     // Rebuilt every frame, so a click can only ever hit what is on screen now.
     scroll.hits.clear();
-    if app.fullscreen && *app.nav.top() == Screen::NowPlaying {
-        render_fullscreen(frame, app, images);
-        render_overlays(
-            frame,
-            app,
-            &mut scroll.playlist_picker,
-            &mut scroll.quick_jump,
-        );
-        return;
-    }
-
     let area = frame.area();
     let shell = shell::shell_areas(area, app.panel_visible, *app.nav.top());
 
@@ -232,7 +221,7 @@ pub fn render(
 
     match app.nav.top() {
         Screen::Search => render_search(frame, app, &mut scroll.search, main_area),
-        Screen::NowPlaying => render_compact(frame, app, images, main_area),
+        Screen::NowPlaying => render_stage(frame, app, images, &mut scroll.hits, main_area),
         Screen::Library => render_library_home(frame, app, main_area),
         Screen::LikedSongs => render_list_screen(
             frame,
@@ -324,8 +313,8 @@ fn hint_text(app: &AppState) -> String {
     }
 }
 
-/// Draws the active overlay, if any, over everything else this frame (fullscreen
-/// included), so it is called last.
+/// Draws the active overlay, if any, over everything else this frame, so it is
+/// called last.
 pub fn render_overlays(
     frame: &mut Frame,
     app: &AppState,

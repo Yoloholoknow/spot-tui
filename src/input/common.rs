@@ -8,7 +8,6 @@ use crate::state::{
     AppState, ConfirmAction, Focus, PendingConfirm, SIDEBAR_ENTRIES, Screen, TextPrompt,
     TextPromptAction, sidebar_rows,
 };
-use crate::terminal::tmux_toggle_zoom;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
 
@@ -38,7 +37,6 @@ pub fn handle(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
             let _ = ctx.spirc.volume_down();
         }
         KeyCode::Char('m') => toggle_mute(ctx),
-        KeyCode::Char('f') => toggle_or_enter_fullscreen(ctx),
         // `goto`, not `push`, so repeated presses never pile up depth.
         KeyCode::Char('l') => ctx.app.nav.goto(Screen::Library),
         KeyCode::Char('c') => new_playlist_prompt(ctx),
@@ -109,19 +107,6 @@ pub fn new_playlist_prompt(ctx: &mut KeyCtx<'_>) {
 pub fn toggle_mute(ctx: &mut KeyCtx<'_>) {
     let target = mute_toggle(ctx.app.volume, &mut ctx.app.muted_volume);
     let _ = ctx.spirc.set_volume(target);
-}
-
-/// Already on Now Playing: toggles fullscreen in place. Anywhere else: jumps
-/// straight to the fullscreen view, since flipping the flag would have no
-/// visible effect until Now Playing was reached some other way.
-pub fn toggle_or_enter_fullscreen(ctx: &mut KeyCtx<'_>) {
-    if *ctx.app.nav.top() == Screen::NowPlaying {
-        ctx.app.fullscreen = !ctx.app.fullscreen;
-    } else {
-        ctx.app.fullscreen = true;
-        ctx.app.nav.goto(Screen::NowPlaying);
-    }
-    tmux_toggle_zoom();
 }
 
 /// Seeks by `direction` (+1 / -1) steps from the live playback position.

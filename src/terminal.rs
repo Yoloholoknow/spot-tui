@@ -67,16 +67,6 @@ pub fn install_panic_hook() {
     }));
 }
 
-/// Zooms/unzooms the tmux pane, so fullscreen Now Playing fills the window.
-/// No-op outside tmux.
-pub fn tmux_toggle_zoom() {
-    if std::env::var("TMUX").is_ok() {
-        let _ = std::process::Command::new("tmux")
-            .args(["resize-pane", "-Z"])
-            .status();
-    }
-}
-
 /// Whether the real terminal, possibly wrapped in tmux, is Ghostty.
 ///
 /// `TERM`/`TERM_PROGRAM` are not enough: tmux overwrites both for every

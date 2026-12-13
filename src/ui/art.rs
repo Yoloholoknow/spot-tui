@@ -1,12 +1,5 @@
 use super::*;
 
-pub(super) const ART_MIN_WIDTH: u16 = 14;
-pub(super) const ART_MAX_WIDTH: u16 = 26;
-/// The compact hero's gauge sits beside the art in a much wider text column.
-/// Unconstrained it would stretch across mostly empty space, so it is capped at a
-/// fixed width.
-pub(super) const COMPACT_GAUGE_MAX_WIDTH: u16 = 44;
-
 /// The real per-cell pixel size, for sizing the art card to a pixel square. Reads
 /// `Picker::font_size()`, which `terminal::detect_graphics_picker` corrects once
 /// at startup. Reading it from one place keeps this layout math and
@@ -40,9 +33,9 @@ pub(super) fn square_height_cells(width_cells: u16, cell_size: (u16, u16)) -> u1
     inner_height + ART_BORDER_CELLS
 }
 
-/// The inverse of `square_height_cells`, for the one call site that
-/// picks a height first and needs the matching square width (the
-/// narrow-terminal fullscreen fallback). Same border-aware math, mirrored.
+/// The inverse of `square_height_cells`, for a call site that picks a height
+/// first and needs the matching square width (the panel's cover). Same
+/// border-aware math, mirrored.
 pub(super) fn square_width_cells(height_cells: u16, cell_size: (u16, u16)) -> u16 {
     let (cell_w, cell_h) = cell_size;
     if cell_w == 0 {
@@ -171,50 +164,6 @@ pub(super) fn monogram(artist: &str, album: &str) -> String {
 /// as a distinct thumbnail card sitting on the pane background, closer
 /// to the reference's crisp album-art card, instead of the color block
 /// blending into whatever's behind it with no edge at all.
-/// A fixed-width strip horizontally centered within a wider one. Applied
-/// to two rows of the *same* parent column (the art card's row and the
-/// progress gauge's row), it returns byte-identical x/width for both --
-/// the actual fix for the gauge stretching to the full column while the
-/// art card above it stayed narrow: they were computing their own
-/// centering independently before, which is how the two drifted apart.
-pub(super) fn capsule_row(area: Rect, width: u16) -> Rect {
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(width),
-            Constraint::Min(0),
-        ])
-        .split(area)[1]
-}
-
-#[cfg(test)]
-mod capsule_row_tests {
-    use super::*;
-
-    #[test]
-    fn the_gauge_capsule_lands_on_the_same_columns_as_the_art_card() {
-        let column = Rect::new(3, 0, 100, 40);
-        let art = capsule_row(
-            Rect {
-                y: 2,
-                height: 20,
-                ..column
-            },
-            44,
-        );
-        let gauge = capsule_row(
-            Rect {
-                y: 26,
-                height: 1,
-                ..column
-            },
-            44,
-        );
-        assert_eq!((art.x, art.width), (gauge.x, gauge.width));
-    }
-}
-
 /// Scales `image` up just enough that it fully covers a `target_w` x
 /// `target_h` box (never leaves either axis short), then center-crops
 /// whatever overflows on the other axis -- CSS `background-size: cover`,

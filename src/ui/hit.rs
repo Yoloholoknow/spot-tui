@@ -14,6 +14,8 @@ pub enum Action {
     Next,
     Prev,
     SeekTo(f32),
+    /// Seek to the start of this synced lyric line (index into the sheet).
+    SeekToLine(usize),
     SetVolume(f32),
     ToggleShuffle,
     ToggleRepeat,

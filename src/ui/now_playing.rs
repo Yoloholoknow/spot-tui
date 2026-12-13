@@ -1,386 +1,145 @@
+//! Now Playing's Stage: the lyric sheet, big and centred, in the main area.
+//! The panel beside it carries the cover, title and artist; when the panel is
+//! hidden (narrow terminal, `\`), a compact title/artist header takes its place
+//! here so what is playing stays visible.
+
 use super::*;
 
-pub(super) fn render_compact(
+/// Every lyric line is drawn at one size (`BigLyrics::scale_compact`, or the
+/// terminal's own font when the image path is unavailable); the current line is
+/// bold and swept, the rest fade by distance (`lyric_tier_color`). A click on a
+/// synced line seeks to it (`Action::SeekToLine`), registered after the lyrics
+/// are drawn and covering exactly the rows they occupy.
+pub(super) fn render_stage(
     frame: &mut Frame,
     app: &AppState,
     images: &mut ImageState,
+    hits: &mut Hits,
     area: Rect,
 ) {
-    match (&app.track_artist, &app.track_title) {
-        (Some(artist), Some(title)) => {
-            render_now_playing_hero(frame, app, images, artist, title, area)
-        }
-        _ => render_now_playing_idle(frame, app, area),
-    }
-}
-
-/// Nothing loaded yet: no art block at all, since a coloured placeholder would
-/// imply a track exists.
-pub(super) fn render_now_playing_idle(frame: &mut Frame, app: &AppState, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(area);
-    frame.render_widget(
-        Paragraph::new(header(app, area.width as usize))
-            .style(Style::default().add_modifier(Modifier::BOLD)),
-        chunks[0],
-    );
-    frame.render_widget(
-        Paragraph::new(body_lines(app)).wrap(Wrap { trim: true }),
-        chunks[2],
-    );
-}
-
-/// Art plus title and transport on one row, with the lyrics given the room below.
-/// `hero_height` scales with the pane but is capped: this is a glance screen and
-/// lyrics should dominate the vertical space.
-pub(super) fn render_now_playing_hero(
-    frame: &mut Frame,
-    app: &AppState,
-    images: &mut ImageState,
-    artist: &str,
-    title: &str,
-    area: Rect,
-) {
-    // Below ART_MIN_WIDTH the block would crush the monogram illegibly --
-    // in a narrow pane, skip the art entirely rather than render
-    // something unreadable just to say there's art.
-    let art_width = (area.width / 4).clamp(ART_MIN_WIDTH, ART_MAX_WIDTH);
-    let show_art = area.width >= art_width + 24;
-    // A real pixel square, not a flat "half as tall as wide" guess, which
-    // made the card too tall; see `square_height_cells`.
-    let art_height = square_height_cells(art_width, real_cell_size(images.picker.as_ref()));
-
-    // Clamp: at least `art_height + 2` and at least 9 rows, at most 13. The `+ 2` is
-    // slack for the two `Min(1)` spacers around the art card; with only
-    // `art_height`, ratatui shrinks the `Length(art_height)` card by a row to fit
-    // them and `render_art` gets a card one row short of square. The 9-row floor is
-    // what `meta_chunks` below needs (the bordered gauge row is 3 high); a shorter
-    // hero would shrink it the same silent way.
-    let hero_height = (area.height / 2)
-        .clamp(9, 13)
-        .max(art_height + 2)
-        .min(area.height);
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(hero_height),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(area);
-
-    let hero_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints(if show_art {
-            vec![Constraint::Length(art_width), Constraint::Min(1)]
-        } else {
-            vec![Constraint::Min(1)]
-        })
-        .split(outer[0]);
-
-    let album = app.track_album.as_deref().unwrap_or(title);
-    let mut art_top_row: Option<u16> = None;
-    let meta_area = if show_art {
-        // The column reserves `hero_height` rows but the card needs only `art_height` to
-        // stay square; a taller target would leave a blank gap beside the scaled image.
-        //
-        // The top margin is a fixed `Length(1)`, not a symmetric `Min(1)` pair, to match
-        // the text column's fixed spacer: otherwise the card's centring offset and the
-        // title's fixed offset drift apart whenever `hero_height` exceeds
-        // `art_height + 2`, and the title no longer lines up with the top of the frame.
-        let art_area = Layout::default()
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(art_height),
-                Constraint::Min(1),
-            ])
-            .split(hero_cols[0])[1];
-        art_top_row = Some(art_area.y);
-        render_art(frame, app, images, artist, album, art_area);
-        hero_cols[1]
-    } else {
-        hero_cols[0]
-    };
-
-    // The title starts one row below the art border (a `Length(2)` spacer), not on
-    // its row. Box-drawing corners draw their ink from the vertical centre of a cell
-    // while text glyphs sit near the top, so even on the same buffer row the title
-    // reads as floating above the border line. Exact alignment is impossible at row
-    // granularity; this lines the title up with where the art's pixels start.
-    let meta_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2), // spacer (one extra row -- see above)
-            Constraint::Length(1), // title
-            Constraint::Length(1), // artist -- album
-            Constraint::Length(1), // spacer
-            Constraint::Length(1), // icon + time + vol
-            Constraint::Length(3), // gauge (bordered -- matches the fullscreen views)
-        ])
-        .split(meta_area);
-
-    if let Some(art_row) = art_top_row {
-        let title_row = meta_chunks[1].y;
-        thread_local! {
-            static LAST_LOGGED: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) };
-        }
-        let pair = (art_row, title_row);
-        let changed = LAST_LOGGED.with(|c| c.replace(Some(pair)) != Some(pair));
-        if changed {
-            log::info!(
-                "hero alignment: art_top_row={art_row} title_row={title_row} (one_below_border={})",
-                title_row == art_row + 1
-            );
-        }
-    }
-
-    frame.render_widget(
-        Paragraph::new(truncate_ellipsis(
-            &with_recommendation_marker(
-                title.to_string(),
-                app.current_track_uri
-                    .as_deref()
-                    .is_some_and(|u| recommended(app, u)),
-            ),
-            meta_area.width as usize,
-        ))
-        .style(Style::default().add_modifier(Modifier::BOLD)),
-        meta_chunks[1],
-    );
-    let artist_album = match &app.track_album {
-        Some(al) => format!("{artist} \u{2014} {al}"),
-        None => artist.to_string(),
-    };
-    frame.render_widget(
-        Paragraph::new(truncate_ellipsis(&artist_album, meta_area.width as usize))
-            .style(Style::default().fg(DIM)),
-        meta_chunks[2],
-    );
-    if let Some(label) = &app.context_label {
-        frame.render_widget(
-            Paragraph::new(truncate_ellipsis(
-                &format!("Playing from {label}"),
-                meta_area.width as usize,
-            ))
-            .style(Style::default().fg(DIM)),
-            meta_chunks[3],
-        );
-    }
-    frame.render_widget(Paragraph::new(status_line(app)), meta_chunks[4]);
-    let gauge_area = Rect {
-        width: meta_chunks[5].width.min(COMPACT_GAUGE_MAX_WIDTH),
-        ..meta_chunks[5]
-    };
-    frame.render_widget(progress_gauge_bordered(app), gauge_area);
-
-    frame.render_widget(Block::default().borders(Borders::TOP), outer[1]);
-    let lyrics_area = render_lyrics_credit(frame, app, outer[2], Alignment::Left);
-    if render_big_lyrics(
-        frame,
-        app,
-        images,
-        lyrics_area,
-        Anchor::Top,
-        Alignment::Left,
-    ) {
+    if area.width == 0 || area.height == 0 {
         return;
     }
-    let lines = body_lines(app);
-    let offset = top_anchored_offset(
-        &lines,
-        current_body_line_row(app),
-        lyrics_area.height,
-        lyrics_area.width,
-    );
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: true })
-            .scroll((offset, 0)),
-        lyrics_area,
-    );
-}
-
-pub(super) fn render_fullscreen(frame: &mut Frame, app: &AppState, images: &mut ImageState) {
-    let area = frame.area();
-    match (&app.track_artist, &app.track_title) {
-        (Some(artist), Some(title)) => {
-            render_fullscreen_hero(frame, app, images, artist, title, area)
-        }
-        _ => render_fullscreen_idle(frame, app, area),
-    }
-}
-
-/// Same reasoning as `render_now_playing_idle`: nothing loaded, nothing
-/// to depict art for.
-pub(super) fn render_fullscreen_idle(frame: &mut Frame, app: &AppState, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(area);
-    frame.render_widget(
-        Paragraph::new(header(app, area.width as usize))
-            .alignment(Alignment::Center)
-            .style(Style::default().add_modifier(Modifier::BOLD)),
-        chunks[0],
-    );
-    frame.render_widget(
-        Paragraph::new(body_lines(app))
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: true }),
-        chunks[1],
-    );
-}
-
-pub(super) fn bold_lines(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
-    lines
-        .into_iter()
-        .map(|l| {
-            Line::from(
-                l.spans
-                    .into_iter()
-                    .map(|s| Span::styled(s.content, s.style.add_modifier(Modifier::BOLD)))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect()
-}
-
-/// Fullscreen: art and song info on one half, the whole lyric sheet on the other,
-/// no divider. `render_fullscreen_hero_stacked` is the fallback for terminals too
-/// narrow to split.
-pub(super) fn render_fullscreen_hero(
-    frame: &mut Frame,
-    app: &AppState,
-    images: &mut ImageState,
-    artist: &str,
-    title: &str,
-    area: Rect,
-) {
-    // A true even split, no divider column between them -- art+info and
-    // lyrics each get half, not art squeezed into a narrow fixed sidebar
-    // with the rest handed to lyrics by default.
-    let can_split = area.width >= 60 && area.height >= 10;
-    if !can_split {
-        render_fullscreen_hero_stacked(frame, app, images, artist, title, area);
+    let panel = panel_shown(frame.area().width, app.panel_visible, Screen::NowPlaying);
+    let playing = app.track_artist.is_some() && app.track_title.is_some();
+    let area = if panel && playing {
+        area
+    } else {
+        render_stage_header(frame, app, area)
+    };
+    if area.height == 0 {
         return;
     }
+    let lyrics_area = render_lyrics_credit(frame, app, area, Alignment::Center);
+    let synced = matches!(&app.lyrics, LyricsState::Synced(lines) if !lines.is_empty());
+    if render_big_lyrics(frame, app, images, lyrics_area, Alignment::Center) {
+        if synced {
+            let cell = real_cell_size(images.picker.as_ref());
+            for (i, rect) in images.big_lyrics.line_rects(lyrics_area, cell) {
+                // Odd body lines are the blank spacers `body_lines` interleaves.
+                if i % 2 == 0 {
+                    hits.add(rect, Action::SeekToLine(i / 2));
+                }
+            }
+        }
+        return;
+    }
+    render_stage_text(frame, app, hits, lyrics_area, synced);
+}
 
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(area);
-
-    // Sized from the column width first, height derived from it, so the card fills
-    // the column instead of leaving gutters. Height is the lesser of two numbers:
-    // `ideal_height` (how tall a square of this width is, at the 2:1 cell ratio) and
-    // `height_budget` (75% of the vertical room left after the 8 fixed rows below,
-    // the rest being slack for the two `Min(1)` spacers). A flat cap cannot work: it
-    // is right at only one terminal height, too big on short ones and too small on
-    // tall ones.
-    let art_width_candidate = cols[0].width.saturating_sub(8).clamp(20, 70);
-    let cell_size = real_cell_size(images.picker.as_ref());
-    let ideal_height = square_height_cells(art_width_candidate, cell_size);
-    let max_safe_height = area.height.saturating_sub(8);
-    let height_budget = ((max_safe_height as f32) * 0.75) as u16;
-    // Floor of 10 rows only when the terminal has that much room. An unconditional
-    // `.max(10)` pushed `art_height + 8` past `area.height` on a short terminal and
-    // ratatui dropped the fixed title/transport rows to zero height.
-    let floor = 10.min(max_safe_height);
-    let effective_ceiling = height_budget.max(floor);
-    // When height is the limiting dimension, width is re-derived from it with
-    // `square_width_cells` so the card stays a true square. Clamping only the height
-    // produced a card shorter than square but never narrower.
-    let (art_width, art_height) = if ideal_height <= effective_ceiling {
-        (art_width_candidate, ideal_height.max(1))
-    } else {
-        let constrained_height = effective_ceiling.max(1);
-        let constrained_width = square_width_cells(constrained_height, cell_size)
-            .min(art_width_candidate)
-            .max(1);
-        (constrained_width, constrained_height)
-    };
-    // Symmetric `Min(1)` spacers centre the block in the pane.
-    let side_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(1), // top spacer
-            Constraint::Length(art_height),
-            Constraint::Length(1), // spacer
-            Constraint::Length(1), // title
-            Constraint::Length(1), // artist -- album
-            Constraint::Length(1), // spacer
-            Constraint::Length(1), // icon + time + vol
-            Constraint::Length(3), // gauge (bordered -- needs its own top/bottom rows)
-            Constraint::Min(1),    // bottom spacer
-        ])
-        .split(cols[0]);
-
-    let album = app.track_album.as_deref().unwrap_or(title);
-    render_art(
-        frame,
-        app,
-        images,
-        artist,
-        album,
-        capsule_row(side_rows[1], art_width),
-    );
-
-    frame.render_widget(
-        Paragraph::new(truncate_ellipsis(
-            &marked_title(app, title),
-            cols[0].width as usize,
-        ))
-        .alignment(Alignment::Center)
-        .style(Style::default().add_modifier(Modifier::BOLD)),
-        side_rows[3],
-    );
-    let artist_album = match &app.track_album {
-        Some(al) => format!("{artist} \u{2014} {al}"),
-        None => artist.to_string(),
-    };
-    frame.render_widget(
-        Paragraph::new(truncate_ellipsis(&artist_album, cols[0].width as usize))
+/// What is playing, for when the panel is not there to say it: the title
+/// (bold) over artist and album (dim), centred, then a blank row. Nothing
+/// loaded: the one-line idle/reconnecting header instead. Returns the area left
+/// below it.
+fn render_stage_header(frame: &mut Frame, app: &AppState, area: Rect) -> Rect {
+    let w = usize::from(area.width);
+    let centered = |text: String, style: Style| {
+        Paragraph::new(text)
             .alignment(Alignment::Center)
-            .style(Style::default().fg(DIM)),
-        side_rows[4],
-    );
-    if let Some(label) = &app.context_label {
+            .style(style)
+    };
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let mut rows: Vec<Paragraph<'static>> = Vec::new();
+    match (&app.track_artist, &app.track_title) {
+        (Some(artist), Some(title)) => {
+            rows.push(centered(truncate_width(&marked_title(app, title), w), bold));
+            let artist_album = match &app.track_album {
+                Some(al) => format!("{artist} \u{2014} {al}"),
+                None => artist.clone(),
+            };
+            rows.push(centered(
+                truncate_width(&artist_album, w),
+                Style::default().fg(DIM),
+            ));
+        }
+        _ => rows.push(centered(header(app, w), bold)),
+    }
+    let used = (rows.len() as u16 + 1).min(area.height);
+    for (k, row) in rows.into_iter().enumerate().take(usize::from(used)) {
         frame.render_widget(
-            Paragraph::new(truncate_ellipsis(
-                &format!("Playing from {label}"),
-                cols[0].width as usize,
-            ))
-            .alignment(Alignment::Center)
-            .style(Style::default().fg(DIM)),
-            side_rows[5],
+            row,
+            Rect {
+                y: area.y + k as u16,
+                height: 1,
+                ..area
+            },
         );
     }
-    frame.render_widget(
-        Paragraph::new(status_line(app)).alignment(Alignment::Center),
-        side_rows[6],
-    );
-    // The capsule is the same width as the art card, from the same `capsule_row`
-    // call, so their left and right edges match by construction.
-    frame.render_widget(
-        progress_gauge_bordered(app),
-        capsule_row(side_rows[7], art_width),
-    );
+    Rect {
+        y: area.y + used,
+        height: area.height - used,
+        ..area
+    }
+}
 
-    // No divider rule between the two halves -- asked for directly,
-    // relying on the whitespace gap alone (lyrics get a left inset
-    // below) to separate them rather than a drawn line.
-    let lyrics_area = Rect {
-        x: cols[1].x + 2,
-        width: cols[1].width.saturating_sub(2),
-        ..cols[1]
+/// The Stage in the terminal's own font, used when the image path is not
+/// available. Lines are wrapped by display width (`wrap_styled`) and each row
+/// drawn in a rect exactly its width, centred, with the current line's middle at
+/// the area's middle. A status message with no current line is centred
+/// vertically when it fits, else shown from the top.
+fn render_stage_text(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Rect, synced: bool) {
+    let rows: Vec<(usize, Line<'static>)> = body_lines(app)
+        .iter()
+        .enumerate()
+        .flat_map(|(i, line)| {
+            wrap_styled(line, area.width)
+                .into_iter()
+                .map(move |row| (i, row))
+        })
+        .collect();
+    let height = i64::from(area.height);
+    let total = rows.len() as i64;
+    let first = match current_body_line_row(app) {
+        Some(current) => {
+            let before = rows.iter().take_while(|(i, _)| *i < current).count() as i64;
+            let own = rows.iter().filter(|(i, _)| *i == current).count() as i64;
+            before + own / 2 - height / 2
+        }
+        None if total < height => -((height - total) / 2),
+        None => 0,
     };
-    render_fullscreen_lyrics(frame, app, images, lyrics_area, Alignment::Left);
+    for (k, (i, row)) in rows.into_iter().enumerate() {
+        let y = k as i64 - first;
+        if !(0..height).contains(&y) {
+            continue;
+        }
+        let width = (row.width().min(usize::from(area.width))) as u16;
+        if width == 0 {
+            continue;
+        }
+        let rect = Rect {
+            x: area.x + (area.width - width) / 2,
+            y: area.y + y as u16,
+            width,
+            height: 1,
+        };
+        frame.render_widget(Paragraph::new(row), rect);
+        // Synced sheets only: odd body lines are spacers, and unsynced text has
+        // no timestamps to seek to.
+        if synced && i % 2 == 0 {
+            hits.add(rect, Action::SeekToLine(i / 2));
+        }
+    }
 }
 
 /// Splits off the last row of a lyrics pane for the credit line. Fewer than
@@ -421,167 +180,6 @@ pub(super) fn render_lyrics_credit(
         );
     }
     lyrics
-}
-
-// Larger lyrics are an image (`big_lyrics`): block-glyph big text
-// (`tui-big-text`) and letter-spacing were each tried and rejected as too large,
-// uneven or blocky, and Ghostty has no text-sizing protocol. When that path is
-// unavailable (no graphics protocol, no font, `big_lyrics = false`) this falls
-// back to bold text with a four-tier colour fade (`bold_lines`,
-// `lyric_tier_color`), centred by `center_current_line`, in the terminal's own
-// font.
-pub(super) fn render_fullscreen_lyrics(
-    frame: &mut Frame,
-    app: &AppState,
-    images: &mut ImageState,
-    area: Rect,
-    alignment: Alignment,
-) {
-    let area = render_lyrics_credit(frame, app, area, alignment);
-    if render_big_lyrics(frame, app, images, area, Anchor::Centered, alignment) {
-        return;
-    }
-    let (lines, offset) = center_current_line(
-        bold_lines(body_lines(app)),
-        current_body_line_row(app),
-        area.height,
-        area.width,
-    );
-    frame.render_widget(
-        Paragraph::new(lines)
-            .alignment(alignment)
-            .wrap(Wrap { trim: true })
-            .scroll((offset, 0)),
-        area,
-    );
-}
-
-/// Narrow-terminal fallback for fullscreen: a header row (art beside
-/// title, artist, transport and gauge, as in the compact hero) with the lyric
-/// sheet spanning the full width below. Used when a split would be too narrow to
-/// read either half.
-pub(super) fn render_fullscreen_hero_stacked(
-    frame: &mut Frame,
-    app: &AppState,
-    images: &mut ImageState,
-    artist: &str,
-    title: &str,
-    area: Rect,
-) {
-    let art_width = (area.width / 4).clamp(ART_MIN_WIDTH, ART_MAX_WIDTH);
-    let art_height = square_height_cells(art_width, real_cell_size(images.picker.as_ref()));
-    let show_art = area.width >= art_width + 24 && area.height >= art_height + 4;
-
-    // At least 9 rows: `meta_chunks` below needs that many, and a shorter header
-    // would silently shrink its content.
-    let header_height = (art_height + 2)
-        .max(9)
-        .min(area.height.saturating_sub(2).max(1));
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(header_height),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(area);
-
-    let header_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints(if show_art {
-            vec![Constraint::Length(art_width), Constraint::Min(1)]
-        } else {
-            vec![Constraint::Min(1)]
-        })
-        .split(outer[0]);
-
-    let album = app.track_album.as_deref().unwrap_or(title);
-    let mut art_top_row: Option<u16> = None;
-    let meta_area = if show_art {
-        // Fixed `Length(1)` top margin, matching `meta_chunks[0]`, as in
-        // `render_now_playing_hero`. Two `Min(1)` spacers do not reliably split the
-        // slack evenly, and the title would float above the art card.
-        let art_area = Layout::default()
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(art_height),
-                Constraint::Min(1),
-            ])
-            .split(header_cols[0])[1];
-        art_top_row = Some(art_area.y);
-        render_art(frame, app, images, artist, album, art_area);
-        header_cols[1]
-    } else {
-        header_cols[0]
-    };
-
-    // Title one row below the border line; see `render_now_playing_hero`.
-    let meta_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2), // spacer (one extra row -- see above)
-            Constraint::Length(1), // title
-            Constraint::Length(1), // artist -- album
-            Constraint::Length(1), // spacer / context label
-            Constraint::Length(1), // icon + time + vol
-            Constraint::Length(3), // gauge (bordered)
-        ])
-        .split(meta_area);
-
-    // Logs once per change in value, as in `render_now_playing_hero`.
-    if let Some(art_row) = art_top_row {
-        let title_row = meta_chunks[1].y;
-        thread_local! {
-            static LAST_LOGGED: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) };
-        }
-        let pair = (art_row, title_row);
-        let changed = LAST_LOGGED.with(|c| c.replace(Some(pair)) != Some(pair));
-        if changed {
-            log::info!(
-                "fullscreen-stacked hero alignment: art_top_row={art_row} title_row={title_row} (one_below_border={})",
-                title_row == art_row + 1
-            );
-        }
-    }
-
-    frame.render_widget(
-        Paragraph::new(truncate_ellipsis(
-            &marked_title(app, title),
-            meta_area.width as usize,
-        ))
-        .alignment(Alignment::Center)
-        .style(Style::default().add_modifier(Modifier::BOLD)),
-        meta_chunks[1],
-    );
-    let artist_album = match &app.track_album {
-        Some(al) => format!("{artist} \u{2014} {al}"),
-        None => artist.to_string(),
-    };
-    frame.render_widget(
-        Paragraph::new(truncate_ellipsis(&artist_album, meta_area.width as usize))
-            .alignment(Alignment::Center)
-            .style(Style::default().fg(DIM)),
-        meta_chunks[2],
-    );
-    if let Some(label) = &app.context_label {
-        frame.render_widget(
-            Paragraph::new(truncate_ellipsis(
-                &format!("Playing from {label}"),
-                meta_area.width as usize,
-            ))
-            .alignment(Alignment::Center)
-            .style(Style::default().fg(DIM)),
-            meta_chunks[3],
-        );
-    }
-    frame.render_widget(
-        Paragraph::new(status_line(app)).alignment(Alignment::Center),
-        meta_chunks[4],
-    );
-    frame.render_widget(progress_gauge_bordered(app), meta_chunks[5]);
-
-    frame.render_widget(Block::default().borders(Borders::TOP), outer[1]);
-    render_fullscreen_lyrics(frame, app, images, outer[2], Alignment::Center);
 }
 
 #[cfg(test)]
@@ -638,5 +236,251 @@ mod credit_split_tests {
         assert_eq!(credit_split(area(2), true), (area(2), None));
         assert_eq!(credit_split(area(0), true), (area(0), None));
         assert!(credit_split(area(3), true).1.is_some());
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+    use crate::lyrics::LyricLine;
+    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+
+    fn synced(texts: &[&str]) -> LyricsState {
+        LyricsState::Synced(
+            texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| LyricLine {
+                    timestamp: Duration::from_secs(10 * i as u64 + 5),
+                    text: (*t).to_string(),
+                    words: Vec::new(),
+                })
+                .collect(),
+        )
+    }
+
+    fn app_with(lyrics: LyricsState, current: Option<usize>) -> AppState {
+        let mut app = AppState::new(false, Default::default(), Default::default(), 0);
+        app.track_artist = Some("Some Artist".into());
+        app.track_title = Some("Some Title".into());
+        app.duration = Duration::from_secs(200);
+        app.lyrics = lyrics;
+        app.current_line = current;
+        app
+    }
+
+    fn draw(w: u16, h: u16, app: &AppState, images: &mut ImageState) -> (Hits, Buffer) {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut hits = Hits::default();
+        let buf = terminal
+            .draw(|f| {
+                let area = f.area();
+                render_stage(f, app, images, &mut hits, area);
+            })
+            .unwrap()
+            .buffer
+            .clone();
+        (hits, buf)
+    }
+
+    fn row_text(buf: &Buffer, y: u16) -> String {
+        (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    /// Column and row where `needle` starts (ASCII text only).
+    fn find(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
+        (0..buf.area.height).find_map(|y| row_text(buf, y).find(needle).map(|x| (x as u16, y)))
+    }
+
+    fn kitty_images(scale: f32) -> Option<ImageState> {
+        #[allow(deprecated)]
+        let mut picker =
+            ratatui_image::picker::Picker::from_fontsize(ratatui_image::FontSize::new(18, 40));
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        Some(ImageState {
+            picker: Some(picker),
+            big_lyrics: BigLyrics::with_system_fonts(scale)?,
+            ..ImageState::default()
+        })
+    }
+
+    const SHEET: [&str; 7] = [
+        "alpha one",
+        "bravo two",
+        "charlie three",
+        "delta four",
+        "echo five",
+        "\u{591c}\u{306b}\u{99c6}\u{3051}\u{308b}",
+        "a much longer closing line that has to wrap across more than one row here, even on a wide stage",
+    ];
+
+    #[test]
+    fn every_lyric_line_uses_the_same_font_scale() {
+        // The image path: each wrapped row of every line, current or not, is
+        // laid out at the one `scale_compact` size (cell height 40 px * 1.3).
+        let Some(mut images) = kitty_images(1.3) else {
+            return;
+        };
+        for current in [0, 3, 6] {
+            let app = app_with(synced(&SHEET), Some(current));
+            draw(80, 30, &app, &mut images);
+            let sizes = images.big_lyrics.line_font_px();
+            assert!(sizes.len() >= SHEET.len(), "every line laid out: {sizes:?}");
+            for px in sizes {
+                assert!((px - 40.0 * 1.3).abs() < 1e-3, "line at {px}px");
+            }
+        }
+        // The text fallback: one terminal row per wrapped row for every line,
+        // so no line is drawn larger or smaller than another.
+        let app = app_with(synced(&SHEET), Some(2));
+        let (_, buf) = draw(80, 30, &app, &mut ImageState::default());
+        for text in ["alpha one", "bravo two", "charlie three", "delta four"] {
+            let (_, y) = find(&buf, text).expect(text);
+            assert!(!row_text(&buf, y + 1).contains(text));
+        }
+    }
+
+    #[test]
+    fn non_current_lines_are_not_dimmer_than_the_far_tier_floor() {
+        // xterm grey ramp: index 232 + k is 8 + 10k.
+        fn level(c: Color) -> u32 {
+            match c {
+                Color::Indexed(i @ 232..=255) => 8 + 10 * u32::from(i - 232),
+                Color::White => 255,
+                other => panic!("not a grey tier: {other:?}"),
+            }
+        }
+        assert_eq!(lyric_tier_color(0), ACCENT);
+        assert_eq!(lyric_tier_color(1), Color::Indexed(247), "neighbours ~62%");
+        assert_eq!(lyric_tier_color(2), Color::Indexed(244), "mid 50%");
+        assert_eq!(lyric_tier_color(3), Color::Indexed(244), "mid 50%");
+        assert_eq!(lyric_tier_color(4), Color::Indexed(242), "far ~40%");
+        let mut previous = u32::MAX;
+        for d in 1..200 {
+            let l = level(lyric_tier_color(d));
+            assert!(
+                l * 100 >= 40 * 255,
+                "distance {d}: {l}/255 below the 40% floor"
+            );
+            assert!(l <= previous, "fades with distance");
+            previous = l;
+        }
+        // And the Stage really draws them: the far line is not `DIM`.
+        let app = app_with(synced(&SHEET), Some(0));
+        let (_, buf) = draw(80, 30, &app, &mut ImageState::default());
+        let (x, y) = find(&buf, "echo five").expect("far line shown");
+        assert_eq!(buf[(x, y)].fg, lyric_tier_color(4));
+        let (x, y) = find(&buf, "alpha one").expect("current line shown");
+        assert!(buf[(x, y)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn clicking_a_lyric_line_registers_seektoline() {
+        let app = app_with(synced(&SHEET), Some(2));
+        let (hits, buf) = draw(80, 30, &app, &mut ImageState::default());
+        for (i, text) in SHEET.iter().take(5).enumerate() {
+            let (x, y) = find(&buf, text).expect(text);
+            let len = text.len() as u16;
+            for k in 0..len {
+                assert_eq!(hits.at(x + k, y), Some(&Action::SeekToLine(i)), "{text}");
+            }
+            // Exactly the rendered text: nothing either side, nothing on the spacer.
+            assert_eq!(hits.at(x - 1, y), None, "{text} left edge");
+            assert_eq!(hits.at(x + len, y), None, "{text} right edge");
+            assert_eq!(hits.at(x, y + 1), None, "{text} spacer row");
+        }
+        // A wrapped line registers each of its rows, and the CJK line its
+        // display width (two columns per character).
+        let mut wrapped_rows = 0;
+        let mut cjk_cells = 0;
+        for y in 0..30 {
+            for x in 0..80 {
+                match hits.at(x, y) {
+                    Some(Action::SeekToLine(6)) => {
+                        wrapped_rows +=
+                            u16::from(x == 0 || hits.at(x - 1, y) != Some(&Action::SeekToLine(6)))
+                    }
+                    Some(Action::SeekToLine(5)) => cjk_cells += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            wrapped_rows, 2,
+            "the long line wraps to two rows at 80 columns"
+        );
+        assert_eq!(cjk_cells, 10);
+
+        // The image path registers the lines it drew, inside the area only.
+        if let Some(mut images) = kitty_images(1.3) {
+            let (hits, _) = draw(80, 30, &app, &mut images);
+            let lines: std::collections::BTreeSet<usize> = (0..30)
+                .flat_map(|y| (0..80).map(move |x| (x, y)))
+                .filter_map(|(x, y)| match hits.at(x, y) {
+                    Some(Action::SeekToLine(i)) => Some(*i),
+                    _ => None,
+                })
+                .collect();
+            assert!(lines.contains(&2), "current line clickable: {lines:?}");
+            // Every registered rect is a drawn lyric row: within the area, and
+            // only synced line indices.
+            assert!(lines.iter().all(|i| *i < SHEET.len()));
+            assert!(hits.resolve(79, 29).is_none());
+        }
+    }
+
+    #[test]
+    fn lines_without_timestamps_or_lyrics_register_no_seek() {
+        for lyrics in [
+            LyricsState::Plain("one\ntwo\nthree".into()),
+            LyricsState::Loading,
+            LyricsState::NotFound,
+            LyricsState::Idle,
+            LyricsState::Instrumental,
+            LyricsState::SessionEnded,
+            LyricsState::Synced(Vec::new()),
+        ] {
+            let app = app_with(lyrics, None);
+            let (hits, _) = draw(80, 30, &app, &mut ImageState::default());
+            for y in 0..30 {
+                for x in 0..80 {
+                    assert_eq!(hits.at(x, y), None);
+                }
+            }
+        }
+        let (_, buf) = draw(
+            80,
+            30,
+            &app_with(LyricsState::Loading, None),
+            &mut ImageState::default(),
+        );
+        assert!(find(&buf, "fetching lyrics").is_some());
+    }
+
+    #[test]
+    fn the_stage_survives_tiny_areas() {
+        let app = app_with(synced(&SHEET), Some(3));
+        for (w, h) in [(0, 0), (1, 1), (2, 1), (40, 10), (10, 3)] {
+            let mut terminal = Terminal::new(TestBackend::new(w.max(1), h.max(1))).unwrap();
+            let mut hits = Hits::default();
+            terminal
+                .draw(|f| {
+                    let area = Rect::new(0, 0, w, h);
+                    render_stage(f, &app, &mut ImageState::default(), &mut hits, area);
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_hidden_panel_puts_title_and_artist_on_the_stage() {
+        // 100 columns: under the panel's 110-column threshold.
+        let app = app_with(synced(&SHEET), Some(0));
+        let (_, buf) = draw(100, 30, &app, &mut ImageState::default());
+        assert!(find(&buf, "Some Title").is_some());
+        assert!(find(&buf, "Some Artist").is_some());
+        // Wide enough for the panel: it carries them, the Stage does not.
+        let (_, buf) = draw(160, 30, &app, &mut ImageState::default());
+        assert!(find(&buf, "Some Title").is_none());
     }
 }

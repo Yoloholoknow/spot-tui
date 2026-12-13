@@ -17,7 +17,6 @@ typed into, except where noted.
 | `s` | Cycle shuffle: off, shuffle, smart shuffle, off |
 | `r` | Cycle repeat: off, album/playlist, this song, off |
 | `t` | Toggle romanized lyrics |
-| `f` | Fullscreen Now Playing; jumps there from anywhere |
 | `l` | Go to Library |
 | `b` | Open / close the playlists drawer (focus moves into it) |
 | `\` | Show / hide the now-playing panel (it also hides under 110 columns and on Help) |

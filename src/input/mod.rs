@@ -6,7 +6,7 @@
 //! sidebar, or the screen on top of the stack. Every handler returns whether
 //! it consumed the key; the ones that did not fall through to `common`,
 //! which holds the keys shared by (almost) every screen (transport, volume,
-//! fullscreen, help, ...). That is why a screen only lists what is special
+//! help, ...). That is why a screen only lists what is special
 //! about it.
 
 mod browse;

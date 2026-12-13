@@ -32,10 +32,24 @@ pub enum Action {
     SortBy(usize),
     FilterFocus,
     OpenPlaylist(String),
+    /// A hero header button (Playlist, Album, Artist detail).
+    Hero(HeroButton),
     #[allow(dead_code)]
     Overlay(OverlayAction),
     /// Swallows a click (e.g. the drawer's empty space) without acting.
     None,
+}
+
+/// A detail screen's hero button. Each one is a key on that screen: Play is
+/// Enter (play from the selected row), Shuffle is `s`, Save is Shift+S,
+/// Follow is Shift+F, Artist is `v`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeroButton {
+    Play,
+    Shuffle,
+    Save,
+    Follow,
+    ViewArtist,
 }
 
 // Wired in Task 3/4.

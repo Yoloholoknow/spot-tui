@@ -25,103 +25,158 @@ pub(super) fn render_library_home(frame: &mut Frame, app: &AppState, area: Rect)
     frame.render_stateful_widget(List::new(items), chunks[1], &mut state);
 }
 
-/// Playlist Detail: pinned tracks (a local-only feature, see `pins.rs`) bubble
-/// to the top and get a marker glyph; move mode marks the moving row instead.
+/// Track tables on the detail screens: position, title, artist, album. The
+/// model has no duration or date added, so the mock's Time and Added columns
+/// are absent. The filter's `o` sort is by artist, so that header sorts.
+const DETAIL_TRACK_COLUMNS: [Column; 4] = [
+    Column {
+        title: "#",
+        width: ColWidth::Fixed(4),
+        sortable: false,
+    },
+    Column {
+        title: "Title",
+        width: ColWidth::Fill(3),
+        sortable: false,
+    },
+    Column {
+        title: "Artist",
+        width: ColWidth::Fill(2),
+        sortable: true,
+    },
+    Column {
+        title: "Album",
+        width: ColWidth::Fill(2),
+        sortable: false,
+    },
+];
+
+/// Album tracks: no album column (it is the album) and no sort.
+const ALBUM_TRACK_COLUMNS: [Column; 3] = [
+    Column {
+        sortable: false,
+        ..DETAIL_TRACK_COLUMNS[0]
+    },
+    Column {
+        sortable: false,
+        ..DETAIL_TRACK_COLUMNS[1]
+    },
+    Column {
+        sortable: false,
+        ..DETAIL_TRACK_COLUMNS[2]
+    },
+];
+
+const SEP: &str = " \u{2022} ";
+
+fn songs(n: usize) -> String {
+    if n == 1 {
+        "1 song".to_string()
+    } else {
+        format!("{n} songs")
+    }
+}
+
+/// A detail screen's body while its fetch is not ready: loading or the error.
+fn render_unready_body<T>(frame: &mut Frame, area: Rect, fetch: &Fetch<T>) {
+    match fetch {
+        Fetch::Failed(e) => render_fetch_error(frame, area, e),
+        _ => render_loading(frame, area),
+    }
+}
+
+/// Playlist Detail: the hero over the track table. Pinned tracks (a
+/// local-only feature, see `pins.rs`) bubble to the top with the gutter's pin
+/// marker. Move mode (reordering, key-only) shows array order with an arrow
+/// on the moving row and no buttons; the mouse leaves it alone (see
+/// `input::mouse`). The model has no owner or duration, so the meta line is
+/// the song count only.
 pub(super) fn render_playlist_detail(
     frame: &mut Frame,
     app: &AppState,
-    list_state: &mut ListState,
+    images: &mut ImageState,
+    state: &mut ListState,
+    hits: &mut Hits,
     area: Rect,
 ) {
     let Some(pd) = &app.playlist_detail else {
         frame.render_widget(Paragraph::new("no playlist selected"), area);
         return;
     };
-    let label = |t: &TrackResult| format!("{} \u{2014} {}", t.artist, t.title);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(area);
-    if pd.move_mode.is_some() {
-        // Key hints live in the status bar (`render_status`); this row is one line with
-        // no wrap.
+    let ready = matches!(pd.tracks, Fetch::Ready(_));
+    let count = match &pd.tracks {
+        Fetch::Ready(items) => items.len(),
+        _ => pd.playlist.track_count as usize,
+    };
+    let meta = songs(count);
+    let buttons = [
+        ("\u{25b6} Play", Action::Hero(HeroButton::Play)),
+        ("Shuffle", Action::Hero(HeroButton::Shuffle)),
+    ];
+    let moving = pd.move_mode.is_some();
+    let hero = HeroView {
+        kind: "Playlist",
+        title: &pd.playlist.name,
+        meta: &meta,
+        buttons: if ready && !moving { &buttons } else { &[] },
+        art: HeroArt {
+            artist: &pd.playlist.name,
+            album: &pd.playlist.name,
+            uri: None,
+        },
+    };
+    let rest = render_hero(frame, hero, images, hits, area);
+    if !ready {
+        render_unready_body(frame, rest, &pd.tracks);
+        return;
+    }
+    let display = app.playlist_detail_display();
+    let rows: Vec<Vec<String>> = display
+        .iter()
+        .enumerate()
+        .map(|(k, (i, t))| {
+            // In move mode `selected` is the moving track's array index,
+            // which is also its display row.
+            let pos = if moving && k == pd.selected {
+                "\u{2192}".to_string()
+            } else {
+                (i + 1).to_string()
+            };
+            vec![pos, t.title.clone(), t.artist.clone(), t.album.clone()]
+        })
+        .collect();
+    let pinned: Vec<usize> = display
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, t))| app.pinned_tracks.contains(&t.uri))
+        .map(|(k, _)| k)
+        .collect();
+    let title = if moving {
+        "MOVE MODE".to_string()
+    } else {
+        filter_header("Songs", &pd.filter)
+    };
+    let view = TableView {
+        title: &title,
+        list: ListId::PlaylistDetail,
+        columns: &DETAIL_TRACK_COLUMNS,
+        rows: &rows,
+        selected: pd.selected,
+        playing: playing_row(app, display.iter().map(|(_, t)| t.uri.as_str())),
+        pinned: &pinned,
+    };
+    if moving {
+        // Key hints live in the hint row; the title only names the mode.
+        render_table(frame, view, state, hits, rest);
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    pd.playlist.name.clone(),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("  "),
-                Span::styled(
-                    "MOVE MODE",
-                    Style::default().fg(WARN).add_modifier(Modifier::BOLD),
-                ),
-            ])),
-            chunks[0],
+            Paragraph::new(title).style(Style::default().fg(WARN).add_modifier(Modifier::BOLD)),
+            Rect {
+                height: rest.height.min(1),
+                ..rest
+            },
         );
     } else {
-        frame.render_widget(
-            Paragraph::new(filter_header(&pd.playlist.name, &pd.filter))
-                .style(Style::default().add_modifier(Modifier::BOLD)),
-            chunks[0],
-        );
-    }
-    match &pd.tracks {
-        Fetch::NotStarted | Fetch::Loading => {
-            render_loading(frame, chunks[1]);
-        }
-        Fetch::Failed(e) => {
-            render_fetch_error(frame, chunks[1], e);
-        }
-        Fetch::Ready(items) => {
-            // Move mode skips the pinned-first bubbling: it needs display position to equal
-            // array position, whatever is pinned.
-            let natural = filtered_sorted(items, &pd.filter, &label);
-            if pd.move_mode.is_some() {
-                // The moving row gets an arrow marker regardless of selection. `pd.selected` is a
-                // real index into `natural` here, so the moving track's URI is looked up once.
-                let moving_uri = natural.get(pd.selected).map(|(_, t)| t.uri.as_str());
-                let move_line = |t: &TrackResult| {
-                    let marker = if Some(t.uri.as_str()) == moving_uri {
-                        "\u{2192} "
-                    } else {
-                        "  "
-                    };
-                    Line::from(vec![
-                        Span::styled(marker, Style::default().fg(WARN)),
-                        Span::raw(label(t)),
-                    ])
-                };
-                render_display_list_lines(
-                    frame,
-                    chunks[1],
-                    &natural,
-                    pd.selected,
-                    &move_line,
-                    pd.filter.query.is_empty(),
-                    list_state,
-                );
-            } else {
-                let display = pinned_first(natural, &app.pinned_tracks, |t| t.uri.as_str());
-                let pin_label = |t: &TrackResult| {
-                    let marker = if app.pinned_tracks.contains(&t.uri) {
-                        "* "
-                    } else {
-                        "  "
-                    };
-                    format!("{marker}{}", label(t))
-                };
-                render_display_list(
-                    frame,
-                    chunks[1],
-                    &display,
-                    pd.selected,
-                    &pin_label,
-                    pd.filter.query.is_empty(),
-                    list_state,
-                );
-            }
-        }
+        render_library_table(frame, view, &pd.filter, state, hits, rest);
     }
 }
 
@@ -515,120 +570,171 @@ pub(super) fn render_devices(
     }
 }
 
-/// Artist and Album detail share this shape: a styled one-row header over a plain
-/// list of the entity's children. `fallback_title` is the header before the real
-/// name is known (loading, error).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_detail_screen<D, T>(
-    frame: &mut Frame,
-    area: Rect,
-    detail: &Fetch<D>,
-    selected: usize,
-    list_state: &mut ListState,
-    fallback_title: &str,
-    header: impl Fn(&D) -> Line<'static>,
-    items: impl Fn(&D) -> &[T],
-    label: impl Fn(&T) -> String,
-    empty_headline: &str,
-    empty_hint: Option<&str>,
-) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(area);
-    match detail {
-        Fetch::NotStarted | Fetch::Loading => {
-            frame.render_widget(
-                Paragraph::new(screen_header_line(fallback_title, None)),
-                chunks[0],
-            );
-            render_loading(frame, chunks[1]);
-        }
-        Fetch::Failed(e) => {
-            frame.render_widget(
-                Paragraph::new(screen_header_line(fallback_title, None)),
-                chunks[0],
-            );
-            render_fetch_error(frame, chunks[1], e);
-        }
-        Fetch::Ready(d) => {
-            frame.render_widget(Paragraph::new(header(d)), chunks[0]);
-            let child_items = items(d);
-            if child_items.is_empty() {
-                render_empty_state(frame, chunks[1], empty_headline, empty_hint);
-                return;
-            }
-            let display: Vec<(usize, &T)> = child_items.iter().enumerate().collect();
-            render_display_list(
-                frame, chunks[1], &display, selected, &label, true, list_state,
-            );
-        }
-    }
-}
-
-/// Artist Detail: name and genres in the header, albums below. No top-tracks
-/// section, since Spotify removed that endpoint (see `api::artist`).
+/// Artist Detail: the hero (name, genres, album count) over the albums
+/// table. The model has no follower count or artist image, and no top tracks
+/// (Spotify removed that endpoint, see `api::artist`), so the mock's Top
+/// tracks section is absent and the albums carry the screen. Follow is
+/// Shift+F; there is no key to play an artist, so no Play button.
 pub(super) fn render_artist_detail(
     frame: &mut Frame,
     app: &AppState,
-    list_state: &mut ListState,
+    images: &mut ImageState,
+    state: &mut ListState,
+    hits: &mut Hits,
     area: Rect,
 ) {
-    let Some(state) = &app.artist_detail else {
+    const COLUMNS: [Column; 2] = [
+        Column {
+            title: "Title",
+            width: ColWidth::Fill(3),
+            sortable: false,
+        },
+        Column {
+            title: "Artist",
+            width: ColWidth::Fill(2),
+            sortable: false,
+        },
+    ];
+    let Some(detail) = &app.artist_detail else {
         frame.render_widget(Paragraph::new("no artist selected"), area);
         return;
     };
-    render_detail_screen(
-        frame,
-        area,
-        &state.detail,
-        state.selected,
-        list_state,
-        "Artist",
-        |artist: &crate::api::artist::ArtistDetail| {
-            let genres = (!artist.genres.is_empty()).then(|| artist.genres.join(", "));
-            screen_header_line(&artist.name, genres.as_deref())
+    let artist = match &detail.detail {
+        Fetch::Ready(artist) => artist,
+        unready => {
+            let hero = HeroView {
+                kind: "Artist",
+                title: "Artist",
+                meta: "",
+                buttons: &[],
+                art: HeroArt {
+                    artist: "",
+                    album: "",
+                    uri: None,
+                },
+            };
+            let rest = render_hero(frame, hero, images, hits, area);
+            render_unready_body(frame, rest, unready);
+            return;
+        }
+    };
+    let albums = match artist.albums.len() {
+        1 => "1 album".to_string(),
+        n => format!("{n} albums"),
+    };
+    let meta = if artist.genres.is_empty() {
+        albums
+    } else {
+        format!("{}{SEP}{albums}", artist.genres.join(", "))
+    };
+    let buttons = [("Follow", Action::Hero(HeroButton::Follow))];
+    let hero = HeroView {
+        kind: "Artist",
+        title: &artist.name,
+        meta: &meta,
+        buttons: &buttons,
+        art: HeroArt {
+            artist: &artist.name,
+            album: &artist.name,
+            uri: None,
         },
-        |artist: &crate::api::artist::ArtistDetail| artist.albums.as_slice(),
-        |a: &crate::api::library::SavedAlbumSummary| a.name.clone(),
-        "no albums for this artist",
-        None,
-    );
+    };
+    let rest = render_hero(frame, hero, images, hits, area);
+    let rows: Vec<Vec<String>> = artist
+        .albums
+        .iter()
+        .map(|a| vec![a.name.clone(), a.artist.clone()])
+        .collect();
+    let view = TableView {
+        title: "Albums",
+        list: ListId::ArtistAlbums,
+        columns: &COLUMNS,
+        rows: &rows,
+        selected: detail.selected,
+        playing: None,
+        pinned: &[],
+    };
+    render_table(frame, view, state, hits, rest);
+    if rows.is_empty() {
+        render_empty_state(frame, table_body(rest), "no albums for this artist", None);
+    }
 }
 
-/// Album Detail: name and artist in the header, tracks below. `Enter` plays the
-/// album as context from the selected track, as in Playlist Detail.
+/// Album Detail: the hero (artist, song count) over the track table. `Enter`
+/// (and Play) plays the album as context from the selected track, as in
+/// Playlist Detail. The model has no year, cover URL or durations; the cover
+/// is the real one only while one of this album's tracks is playing (the only
+/// decoded cover there is), otherwise the monogram placeholder.
 pub(super) fn render_album_detail(
     frame: &mut Frame,
     app: &AppState,
-    list_state: &mut ListState,
+    images: &mut ImageState,
+    state: &mut ListState,
+    hits: &mut Hits,
     area: Rect,
 ) {
-    let Some(state) = &app.album_detail else {
+    let Some(detail) = &app.album_detail else {
         frame.render_widget(Paragraph::new("no album selected"), area);
         return;
     };
-    render_detail_screen(
-        frame,
-        area,
-        &state.detail,
-        state.selected,
-        list_state,
-        "Album",
-        |album: &crate::api::album::AlbumDetail| {
-            // Single-space em dash, matching every other track label.
-            let meta = format!(
-                "\u{2014} {} \u{00b7} {} tracks \u{00b7} v view artist",
-                album.artist,
-                album.tracks.len()
-            );
-            screen_header_line(&album.name, Some(&meta))
+    let album = match &detail.detail {
+        Fetch::Ready(album) => album,
+        unready => {
+            let hero = HeroView {
+                kind: "Album",
+                title: "Album",
+                meta: "",
+                buttons: &[],
+                art: HeroArt {
+                    artist: "",
+                    album: "",
+                    uri: None,
+                },
+            };
+            let rest = render_hero(frame, hero, images, hits, area);
+            render_unready_body(frame, rest, unready);
+            return;
+        }
+    };
+    let meta = format!("{}{SEP}{}", album.artist, songs(album.tracks.len()));
+    let buttons = [
+        ("\u{25b6} Play", Action::Hero(HeroButton::Play)),
+        ("Shuffle", Action::Hero(HeroButton::Shuffle)),
+        ("Save", Action::Hero(HeroButton::Save)),
+        ("Artist", Action::Hero(HeroButton::ViewArtist)),
+    ];
+    let playing = playing_row(app, album.tracks.iter().map(|t| t.uri.as_str()));
+    let hero = HeroView {
+        kind: "Album",
+        title: &album.name,
+        meta: &meta,
+        buttons: &buttons,
+        art: HeroArt {
+            artist: &album.artist,
+            album: &album.name,
+            uri: playing.and(app.current_track_uri.as_deref()),
         },
-        |album: &crate::api::album::AlbumDetail| album.tracks.as_slice(),
-        |t: &TrackResult| format!("{} \u{2014} {}", t.artist, t.title),
-        "no tracks on this album",
-        None,
-    );
+    };
+    let rest = render_hero(frame, hero, images, hits, area);
+    let rows: Vec<Vec<String>> = album
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| vec![(i + 1).to_string(), t.title.clone(), t.artist.clone()])
+        .collect();
+    let view = TableView {
+        title: "Songs",
+        list: ListId::AlbumDetail,
+        columns: &ALBUM_TRACK_COLUMNS,
+        rows: &rows,
+        selected: detail.selected,
+        playing,
+        pinned: &[],
+    };
+    render_table(frame, view, state, hits, rest);
+    if rows.is_empty() {
+        render_empty_state(frame, table_body(rest), "no tracks on this album", None);
+    }
 }
 
 /// Renders `query` with a block cursor at char index `cursor`: the app's one
@@ -824,5 +930,263 @@ mod cursor_text_tests {
             cursor_text("\u{53cb}\u{4eba}A\u{541b}", 2),
             "\u{53cb}\u{4eba}\u{2588}A\u{541b}"
         );
+    }
+}
+
+#[cfg(test)]
+mod hero_screen_tests {
+    use super::*;
+    use crate::api::library::{PlaylistSummary, SavedAlbumSummary};
+    use crate::state::{AlbumDetailState, ArtistDetailState, PlaylistDetailState};
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::collections::HashSet;
+
+    fn track(n: usize) -> TrackResult {
+        TrackResult {
+            uri: format!("spotify:track:{n}"),
+            title: format!("\u{65e5}\u{672c}\u{8a9e} title {n}"),
+            artist: format!("artist {n}"),
+            album: format!("album {n}"),
+            artist_uri: String::new(),
+            album_uri: String::new(),
+        }
+    }
+
+    fn playlist_app(tracks: Fetch<Vec<TrackResult>>) -> AppState {
+        let pinned: HashSet<String> = ["spotify:track:2".to_string()].into();
+        let mut app = AppState::new(false, HashSet::new(), pinned, 0);
+        app.nav.goto(Screen::PlaylistDetail);
+        app.playlist_detail = Some(PlaylistDetailState {
+            playlist: PlaylistSummary {
+                uri: "spotify:playlist:p".into(),
+                name: "Road trip".into(),
+                track_count: 4,
+            },
+            tracks,
+            selected: 0,
+            filter: ListFilter::default(),
+            move_mode: None,
+        });
+        app
+    }
+
+    fn album_app(detail: Fetch<crate::api::album::AlbumDetail>) -> AppState {
+        let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+        app.nav.goto(Screen::AlbumDetail);
+        app.album_detail = Some(AlbumDetailState {
+            album_uri: "spotify:album:a".into(),
+            detail,
+            selected: 0,
+        });
+        app
+    }
+
+    fn album() -> crate::api::album::AlbumDetail {
+        crate::api::album::AlbumDetail {
+            uri: "spotify:album:a".into(),
+            name: "Blue".into(),
+            artist: "Joni".into(),
+            artist_uri: "spotify:artist:j".into(),
+            tracks: (0..3).map(track).collect(),
+        }
+    }
+
+    fn artist_app(detail: Fetch<crate::api::artist::ArtistDetail>) -> AppState {
+        let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+        app.nav.goto(Screen::ArtistDetail);
+        app.artist_detail = Some(ArtistDetailState {
+            artist_uri: "spotify:artist:j".into(),
+            detail,
+            selected: 0,
+        });
+        app
+    }
+
+    fn artist() -> crate::api::artist::ArtistDetail {
+        crate::api::artist::ArtistDetail {
+            uri: "spotify:artist:j".into(),
+            name: "Joni".into(),
+            genres: vec!["folk".into()],
+            albums: (0..3)
+                .map(|n| SavedAlbumSummary {
+                    uri: format!("spotify:album:{n}"),
+                    name: format!("record {n}"),
+                    artist: "Joni".into(),
+                })
+                .collect(),
+        }
+    }
+
+    fn draw(w: u16, h: u16, app: &AppState) -> (Hits, ratatui::buffer::Buffer) {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut scroll = ScrollState::default();
+        let mut images = ImageState::default();
+        terminal
+            .draw(|f| render(f, app, &mut scroll, &mut images))
+            .unwrap();
+        (scroll.hits, terminal.backend().buffer().clone())
+    }
+
+    fn any_hit(hits: &Hits, w: u16, h: u16, pred: impl Fn(&Action) -> bool) -> bool {
+        (0..h).any(|y| (0..w).any(|x| hits.at(x, y).is_some_and(&pred)))
+    }
+
+    /// The `y` of the row whose text contains `needle`.
+    fn row_of(buf: &ratatui::buffer::Buffer, needle: &str) -> Option<u16> {
+        (0..buf.area.height).find(|&y| {
+            let line: String = (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect();
+            line.contains(needle)
+        })
+    }
+
+    /// The gutter marker of the table row with `needle`: the first column
+    /// (left of the needle) holding `▶` or `*`, else a space.
+    fn marker_of(buf: &ratatui::buffer::Buffer, needle: &str) -> String {
+        let y = row_of(buf, needle).unwrap_or_else(|| panic!("{needle} not drawn"));
+        (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol())
+            .find(|s| *s == "\u{25b6}" || *s == "*")
+            .unwrap_or(" ")
+            .to_string()
+    }
+
+    #[test]
+    fn playlist_detail_marks_pinned_rows_and_the_playing_row() {
+        let mut app = playlist_app(Fetch::Ready((0..4).map(track).collect()));
+        app.current_track_uri = Some("spotify:track:3".into());
+        let (_, buf) = draw(160, 40, &app);
+        assert_eq!(marker_of(&buf, "title 2"), "*", "pinned");
+        assert_eq!(marker_of(&buf, "title 3"), "\u{25b6}", "playing");
+        assert_eq!(marker_of(&buf, "title 0"), " ");
+        // Pinned first: track 2 is drawn above track 0.
+        assert!(row_of(&buf, "title 2") < row_of(&buf, "title 0"));
+        assert!(row_of(&buf, "Road trip").is_some(), "hero title");
+    }
+
+    #[test]
+    fn move_mode_still_uses_array_order() {
+        let mut app = playlist_app(Fetch::Ready((0..4).map(track).collect()));
+        // Normal: pinned first.
+        let order: Vec<usize> = app.playlist_detail_display().iter().map(|e| e.0).collect();
+        assert_eq!(order, vec![2, 0, 1, 3]);
+        if let Some(pd) = &mut app.playlist_detail {
+            pd.move_mode = Some(1);
+            pd.selected = 1;
+        }
+        let order: Vec<usize> = app.playlist_detail_display().iter().map(|e| e.0).collect();
+        assert_eq!(order, vec![0, 1, 2, 3]);
+        let (hits, buf) = draw(160, 40, &app);
+        let rows: Vec<u16> = (0..4)
+            .map(|n| row_of(&buf, &format!("title {n}")).unwrap())
+            .collect();
+        assert!(
+            rows.windows(2).all(|w| w[0] < w[1]),
+            "array order: {rows:?}"
+        );
+        assert!(row_of(&buf, "MOVE MODE").is_some());
+        // Move mode is key-only: no hero buttons, and row targets are inert
+        // (see `input::mouse`), so none of them matter here.
+        assert!(!any_hit(&hits, 160, 40, |a| matches!(a, Action::Hero(_))));
+    }
+
+    #[test]
+    fn hero_screens_register_rows_and_buttons() {
+        let cases: [(AppState, ListId, &[HeroButton]); 3] = [
+            (
+                playlist_app(Fetch::Ready((0..3).map(track).collect())),
+                ListId::PlaylistDetail,
+                &[HeroButton::Play, HeroButton::Shuffle],
+            ),
+            (
+                album_app(Fetch::Ready(album())),
+                ListId::AlbumDetail,
+                &[
+                    HeroButton::Play,
+                    HeroButton::Shuffle,
+                    HeroButton::Save,
+                    HeroButton::ViewArtist,
+                ],
+            ),
+            (
+                artist_app(Fetch::Ready(artist())),
+                ListId::ArtistAlbums,
+                &[HeroButton::Follow],
+            ),
+        ];
+        for (app, list, buttons) in cases {
+            for (w, h) in [(160, 40), (80, 24)] {
+                let (hits, _) = draw(w, h, &app);
+                for row in 0..3 {
+                    assert!(
+                        any_hit(&hits, w, h, |a| *a == Action::Select { list, row }),
+                        "{list:?} {w}x{h} select {row}"
+                    );
+                    assert!(
+                        any_hit(&hits, w, h, |a| *a == Action::Activate { list, row }),
+                        "{list:?} {w}x{h} activate {row}"
+                    );
+                }
+                for b in buttons {
+                    assert!(
+                        any_hit(&hits, w, h, |a| *a == Action::Hero(*b)),
+                        "{list:?} {w}x{h} {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hero_screens_register_no_rows_or_buttons_until_ready() {
+        let apps = [
+            playlist_app(Fetch::Loading),
+            playlist_app(Fetch::Failed("boom".into())),
+            album_app(Fetch::Loading),
+            album_app(Fetch::Failed("boom".into())),
+            artist_app(Fetch::Loading),
+            artist_app(Fetch::Failed("boom".into())),
+        ];
+        for app in apps {
+            let (hits, _) = draw(160, 40, &app);
+            assert!(!any_hit(&hits, 160, 40, |a| matches!(
+                a,
+                Action::Select { .. } | Action::Activate { .. } | Action::Hero(_)
+            )));
+        }
+    }
+
+    #[test]
+    fn hero_screens_render_at_every_size_without_panicking() {
+        let apps = [
+            playlist_app(Fetch::Ready((0..30).map(track).collect())),
+            album_app(Fetch::Ready(album())),
+            artist_app(Fetch::Ready(artist())),
+            playlist_app(Fetch::Loading),
+            album_app(Fetch::Failed("boom".into())),
+            artist_app(Fetch::NotStarted),
+        ];
+        for app in &apps {
+            for (w, h) in [(160, 40), (80, 24), (40, 10), (1, 1)] {
+                draw(w, h, app);
+            }
+        }
+    }
+
+    #[test]
+    fn album_hero_shows_artist_and_song_count() {
+        let app = album_app(Fetch::Ready(album()));
+        let (_, buf) = draw(160, 40, &app);
+        assert!(row_of(&buf, "Joni \u{2022} 3 songs").is_some());
+        assert!(row_of(&buf, "Blue").is_some());
+    }
+
+    #[test]
+    fn artist_hero_shows_genres_and_the_albums_table() {
+        let app = artist_app(Fetch::Ready(artist()));
+        let (_, buf) = draw(160, 40, &app);
+        assert!(row_of(&buf, "folk \u{2022} 3 albums").is_some());
+        assert!(row_of(&buf, "record 2").is_some());
     }
 }

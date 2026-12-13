@@ -80,7 +80,14 @@ pub(super) fn render_panel(
         };
         let art = Rect::new(inner.x, y, art_w, art_h);
         let album = app.track_album.as_deref().unwrap_or(title);
-        render_art(frame, app, images, artist, album, art);
+        render_art(
+            frame,
+            app.current_track_uri.as_deref(),
+            images,
+            artist,
+            album,
+            art,
+        );
         y = y.saturating_add(art_h);
     }
     let bottom = inner.bottom();

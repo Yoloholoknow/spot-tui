@@ -6,6 +6,7 @@ mod art;
 mod big_lyrics;
 mod bottom;
 mod help;
+mod hero;
 mod hit;
 mod lyrics_view;
 mod now_playing;
@@ -23,7 +24,8 @@ pub use self::big_lyrics::BigLyrics;
 use self::big_lyrics::render_big_lyrics;
 use self::bottom::*;
 use self::help::*;
-pub use self::hit::{Action, Hits, ListId};
+use self::hero::*;
+pub use self::hit::{Action, HeroButton, Hits, ListId};
 pub use self::lyrics_view::word_sweep_active;
 use self::lyrics_view::*;
 use self::now_playing::*;
@@ -253,16 +255,33 @@ pub fn render(
             &mut scroll.hits,
             main_area,
         ),
-        Screen::PlaylistDetail => {
-            render_playlist_detail(frame, app, &mut scroll.playlist_detail, main_area)
-        }
+        Screen::PlaylistDetail => render_playlist_detail(
+            frame,
+            app,
+            images,
+            &mut scroll.playlist_detail,
+            &mut scroll.hits,
+            main_area,
+        ),
         Screen::Help => render_help(frame, main_area, &mut scroll.help),
         Screen::Queue => render_queue(frame, app, &mut scroll.queue, &mut scroll.hits, main_area),
         Screen::Devices => render_devices(frame, app, &mut scroll.devices, main_area),
-        Screen::ArtistDetail => {
-            render_artist_detail(frame, app, &mut scroll.artist_detail, main_area)
-        }
-        Screen::AlbumDetail => render_album_detail(frame, app, &mut scroll.album_detail, main_area),
+        Screen::ArtistDetail => render_artist_detail(
+            frame,
+            app,
+            images,
+            &mut scroll.artist_detail,
+            &mut scroll.hits,
+            main_area,
+        ),
+        Screen::AlbumDetail => render_album_detail(
+            frame,
+            app,
+            images,
+            &mut scroll.album_detail,
+            &mut scroll.hits,
+            main_area,
+        ),
     }
     if let Some(panel) = shell.panel {
         let cover_only = *app.nav.top() == Screen::Queue;

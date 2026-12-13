@@ -4,7 +4,7 @@
 use super::{KeyCtx, common, go_to_screen, now_playing, screen_key, sidebar};
 use crate::player::{cycle_repeat, cycle_shuffle, seek_target_ms, skip_to_queue_row};
 use crate::state::{AppState, Fetch, Focus, ListFilter, LyricsState, Screen};
-use crate::ui::{Action, ListId};
+use crate::ui::{Action, HeroButton, ListId};
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
 
@@ -220,6 +220,7 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
                 }
             }
         }
+        Action::Hero(button) => press_hero(ctx, button),
         Action::OpenPlaylist(uri) => {
             let playlist = match &ctx.app.library.playlists {
                 Fetch::Ready(items) => items.iter().find(|p| p.uri == uri).cloned(),
@@ -261,7 +262,7 @@ fn row_op(action: &Action, gesture: Gesture) -> Option<RowOp> {
     }
 }
 
-/// The screen a table list is drawn on (only table screens so far).
+/// The screen a table list is drawn on (table and hero screens so far).
 fn list_screen(list: ListId) -> Option<Screen> {
     Some(match list {
         ListId::Liked => Screen::LikedSongs,
@@ -269,6 +270,9 @@ fn list_screen(list: ListId) -> Option<Screen> {
         ListId::Artists => Screen::FollowedArtists,
         ListId::Playlists => Screen::YourPlaylists,
         ListId::Queue => Screen::Queue,
+        ListId::PlaylistDetail => Screen::PlaylistDetail,
+        ListId::AlbumDetail => Screen::AlbumDetail,
+        ListId::ArtistTracks | ListId::ArtistAlbums => Screen::ArtistDetail,
         _ => return None,
     })
 }
@@ -276,6 +280,8 @@ fn list_screen(list: ListId) -> Option<Screen> {
 /// How many rows `list` shows, but only while it is the screen on top and its
 /// fetch is `Ready`. Hits come from the last frame, so a list that has since
 /// started reloading or failed must swallow clicks rather than act on them.
+/// Playlist Detail in move mode has none: reordering is key-only, and a wheel
+/// step there (Up/Down) would move the track.
 fn table_len(app: &AppState, list: ListId) -> Option<usize> {
     if list_screen(list)? != *app.nav.top() {
         return None;
@@ -295,6 +301,23 @@ fn table_len(app: &AppState, list: ListId) -> Option<usize> {
             Fetch::Ready(s) => s.queue.len(),
             _ => return None,
         },
+        ListId::PlaylistDetail => {
+            let pd = app.playlist_detail.as_ref()?;
+            if pd.move_mode.is_some() {
+                return None;
+            }
+            ready(&pd.tracks).map(|()| app.playlist_detail_display().len())?
+        }
+        ListId::AlbumDetail => match &app.album_detail.as_ref()?.detail {
+            Fetch::Ready(album) => album.tracks.len(),
+            _ => return None,
+        },
+        ListId::ArtistAlbums => match &app.artist_detail.as_ref()?.detail {
+            Fetch::Ready(artist) => artist.albums.len(),
+            _ => return None,
+        },
+        // No top-tracks data (the endpoint is gone, see `api::artist`).
+        ListId::ArtistTracks => return None,
         _ => return None,
     })
 }
@@ -307,6 +330,9 @@ fn selected_mut(app: &mut AppState, list: ListId) -> Option<&mut usize> {
         ListId::Artists => &mut lib.followed_artists_selected,
         ListId::Playlists => &mut lib.playlists_selected,
         ListId::Queue => &mut app.queue.selected,
+        ListId::PlaylistDetail => &mut app.playlist_detail.as_mut()?.selected,
+        ListId::AlbumDetail => &mut app.album_detail.as_mut()?.selected,
+        ListId::ArtistAlbums => &mut app.artist_detail.as_mut()?.selected,
         _ => return None,
     })
 }
@@ -318,6 +344,7 @@ fn filter_mut(app: &mut AppState, list: ListId) -> Option<&mut ListFilter> {
         ListId::Albums => &mut lib.saved_albums_filter,
         ListId::Artists => &mut lib.followed_artists_filter,
         ListId::Playlists => &mut lib.playlists_filter,
+        ListId::PlaylistDetail => &mut app.playlist_detail.as_mut()?.filter,
         _ => return None,
     })
 }
@@ -330,6 +357,7 @@ fn filter_list(app: &AppState) -> Option<ListId> {
         Screen::SavedAlbums => ListId::Albums,
         Screen::FollowedArtists => ListId::Artists,
         Screen::YourPlaylists => ListId::Playlists,
+        Screen::PlaylistDetail => ListId::PlaylistDetail,
         _ => return None,
     };
     table_len(app, list).map(|_| list)
@@ -355,6 +383,59 @@ fn select_row(app: &mut AppState, list: ListId, row: usize) -> bool {
     *selected = row;
     app.nav.focus = Focus::Main;
     true
+}
+
+/// Whether a hero button may act: its own detail screen is on top with its
+/// fetch `Ready`, and Playlist Detail is not in move mode (which is key-only:
+/// Play there would press Enter and confirm the move).
+fn hero_allowed(app: &AppState, button: HeroButton) -> bool {
+    use HeroButton::*;
+    match *app.nav.top() {
+        Screen::PlaylistDetail => {
+            matches!(button, Play | Shuffle)
+                && app.playlist_detail.as_ref().is_some_and(|pd| {
+                    pd.move_mode.is_none() && matches!(pd.tracks, Fetch::Ready(_))
+                })
+        }
+        Screen::AlbumDetail => {
+            matches!(button, Play | Shuffle | Save | ViewArtist)
+                && app
+                    .album_detail
+                    .as_ref()
+                    .is_some_and(|d| matches!(d.detail, Fetch::Ready(_)))
+        }
+        Screen::ArtistDetail => {
+            button == Follow
+                && app
+                    .artist_detail
+                    .as_ref()
+                    .is_some_and(|d| matches!(d.detail, Fetch::Ready(_)))
+        }
+        _ => false,
+    }
+}
+
+/// Presses `button`'s key on the screen on top, through its own handler.
+fn press_hero(ctx: &mut KeyCtx<'_>, button: HeroButton) {
+    if !hero_allowed(ctx.app, button) {
+        return;
+    }
+    ctx.app.nav.focus = Focus::Main;
+    let code = match button {
+        // Shuffle is the global `s`, which `screen_key` would not see.
+        HeroButton::Shuffle => return cycle_shuffle(ctx.app, ctx.spirc),
+        HeroButton::Play => {
+            // Enter while typing a filter would only end the edit.
+            if *ctx.app.nav.top() == Screen::PlaylistDetail {
+                end_filter_edit(ctx.app, ListId::PlaylistDetail);
+            }
+            KeyCode::Enter
+        }
+        HeroButton::Save => KeyCode::Char('S'),
+        HeroButton::Follow => KeyCode::Char('F'),
+        HeroButton::ViewArtist => KeyCode::Char('v'),
+    };
+    screen_key(ctx, KeyEvent::from(code));
 }
 
 /// Selects `row`, then presses Enter on it through the screen's own handler.
@@ -604,6 +685,182 @@ mod tests {
                 RowOp::Activate(ListId::Queue, 0)
             ]
         );
+    }
+
+    fn detail_app(screen: Screen) -> AppState {
+        use crate::state::{AlbumDetailState, ArtistDetailState, PlaylistDetailState};
+        let mut app = app();
+        app.nav.goto(screen);
+        app.nav.focus = Focus::Sidebar;
+        app.playlist_detail = Some(PlaylistDetailState {
+            playlist: crate::api::library::PlaylistSummary {
+                uri: "spotify:playlist:p".into(),
+                name: "p".into(),
+                track_count: 2,
+            },
+            tracks: Fetch::Loading,
+            selected: 0,
+            filter: ListFilter::default(),
+            move_mode: None,
+        });
+        app.album_detail = Some(AlbumDetailState {
+            album_uri: "spotify:album:a".into(),
+            detail: Fetch::Loading,
+            selected: 0,
+        });
+        app.artist_detail = Some(ArtistDetailState {
+            artist_uri: "spotify:artist:r".into(),
+            detail: Fetch::Loading,
+            selected: 0,
+        });
+        app
+    }
+
+    /// `fetch` with `ready` in place of its `Ready(())`.
+    fn pick<T>(fetch: &Fetch<()>, ready: T) -> Fetch<T> {
+        match fetch {
+            Fetch::Ready(()) => Fetch::Ready(ready),
+            Fetch::Failed(e) => Fetch::Failed(e.clone()),
+            Fetch::Loading => Fetch::Loading,
+            Fetch::NotStarted => Fetch::NotStarted,
+        }
+    }
+
+    /// Makes `list`'s fetch `fetch` (`Ready` meaning two rows).
+    fn set_fetch(app: &mut AppState, list: ListId, fetch: Fetch<()>) {
+        match list {
+            ListId::PlaylistDetail => {
+                app.playlist_detail.as_mut().unwrap().tracks =
+                    pick(&fetch, vec![track(0), track(1)]);
+            }
+            ListId::AlbumDetail => {
+                let album = crate::api::album::AlbumDetail {
+                    uri: "spotify:album:a".into(),
+                    name: "a".into(),
+                    artist: "x".into(),
+                    artist_uri: String::new(),
+                    tracks: vec![track(0), track(1)],
+                };
+                app.album_detail.as_mut().unwrap().detail = pick(&fetch, album);
+            }
+            _ => {
+                let album = |n: usize| crate::api::library::SavedAlbumSummary {
+                    uri: format!("spotify:album:{n}"),
+                    name: format!("r{n}"),
+                    artist: "x".into(),
+                };
+                let artist = crate::api::artist::ArtistDetail {
+                    uri: "spotify:artist:r".into(),
+                    name: "r".into(),
+                    genres: Vec::new(),
+                    albums: vec![album(0), album(1)],
+                };
+                app.artist_detail.as_mut().unwrap().detail = pick(&fetch, artist);
+            }
+        }
+    }
+
+    fn selected_of(app: &AppState, list: ListId) -> usize {
+        match list {
+            ListId::PlaylistDetail => app.playlist_detail.as_ref().unwrap().selected,
+            ListId::AlbumDetail => app.album_detail.as_ref().unwrap().selected,
+            _ => app.artist_detail.as_ref().unwrap().selected,
+        }
+    }
+
+    #[test]
+    fn detail_rows_are_inert_while_loading_failed_or_out_of_range() {
+        let cases = [
+            (Screen::PlaylistDetail, ListId::PlaylistDetail),
+            (Screen::AlbumDetail, ListId::AlbumDetail),
+            (Screen::ArtistDetail, ListId::ArtistAlbums),
+        ];
+        for (screen, list) in cases {
+            let mut app = detail_app(screen);
+            for fetch in [
+                Fetch::Loading,
+                Fetch::Failed("boom".into()),
+                Fetch::NotStarted,
+            ] {
+                set_fetch(&mut app, list, fetch);
+                assert!(!select_row(&mut app, list, 1), "{list:?}");
+                assert_eq!(table_len(&app, list), None, "{list:?}: no wheel either");
+                assert_eq!(selected_of(&app, list), 0);
+                assert_eq!(app.nav.focus, Focus::Sidebar);
+            }
+            set_fetch(&mut app, list, Fetch::Ready(()));
+            assert!(!select_row(&mut app, list, 2), "{list:?} out of range");
+            assert!(select_row(&mut app, list, 1), "{list:?} ready");
+            assert_eq!(selected_of(&app, list), 1);
+            assert_eq!(app.nav.focus, Focus::Main);
+            // The same list is inert from any other screen.
+            app.nav.goto(Screen::Queue);
+            assert!(!select_row(&mut app, list, 0), "{list:?} off screen");
+        }
+    }
+
+    #[test]
+    fn artist_tracks_are_always_inert() {
+        // No top-tracks data exists (see `api::artist`), so the list never has rows.
+        let mut app = detail_app(Screen::ArtistDetail);
+        set_fetch(&mut app, ListId::ArtistAlbums, Fetch::Ready(()));
+        assert_eq!(table_len(&app, ListId::ArtistTracks), None);
+        assert!(!select_row(&mut app, ListId::ArtistTracks, 0));
+    }
+
+    #[test]
+    fn playlist_rows_and_hero_buttons_do_nothing_in_move_mode() {
+        let mut app = detail_app(Screen::PlaylistDetail);
+        set_fetch(&mut app, ListId::PlaylistDetail, Fetch::Ready(()));
+        assert!(hero_allowed(&app, HeroButton::Play));
+        assert!(hero_allowed(&app, HeroButton::Shuffle));
+        app.playlist_detail.as_mut().unwrap().move_mode = Some(0);
+        assert!(!select_row(&mut app, ListId::PlaylistDetail, 1));
+        assert_eq!(table_len(&app, ListId::PlaylistDetail), None, "wheel inert");
+        assert_eq!(filter_list(&app), None, "no sort or filter");
+        for b in [
+            HeroButton::Play,
+            HeroButton::Shuffle,
+            HeroButton::Save,
+            HeroButton::Follow,
+            HeroButton::ViewArtist,
+        ] {
+            assert!(!hero_allowed(&app, b), "{b:?}");
+        }
+        assert_eq!(selected_of(&app, ListId::PlaylistDetail), 0);
+    }
+
+    #[test]
+    fn hero_buttons_act_only_on_their_own_ready_screen() {
+        let mut app = detail_app(Screen::AlbumDetail);
+        assert!(!hero_allowed(&app, HeroButton::Save), "loading");
+        set_fetch(&mut app, ListId::AlbumDetail, Fetch::Ready(()));
+        for b in [
+            HeroButton::Play,
+            HeroButton::Shuffle,
+            HeroButton::Save,
+            HeroButton::ViewArtist,
+        ] {
+            assert!(hero_allowed(&app, b), "{b:?}");
+        }
+        assert!(!hero_allowed(&app, HeroButton::Follow));
+        let mut app = detail_app(Screen::ArtistDetail);
+        set_fetch(&mut app, ListId::ArtistAlbums, Fetch::Ready(()));
+        assert!(hero_allowed(&app, HeroButton::Follow));
+        assert!(!hero_allowed(&app, HeroButton::Play));
+        assert!(!hero_allowed(&app, HeroButton::Save));
+        let mut app = detail_app(Screen::PlaylistDetail);
+        set_fetch(&mut app, ListId::PlaylistDetail, Fetch::Ready(()));
+        assert!(!hero_allowed(&app, HeroButton::Save));
+        assert!(!hero_allowed(&app, HeroButton::Follow));
+    }
+
+    #[test]
+    fn playlist_detail_filter_and_sort_follow_the_mouse() {
+        let mut app = detail_app(Screen::PlaylistDetail);
+        assert_eq!(filter_list(&app), None);
+        set_fetch(&mut app, ListId::PlaylistDetail, Fetch::Ready(()));
+        assert_eq!(filter_list(&app), Some(ListId::PlaylistDetail));
     }
 
     #[test]

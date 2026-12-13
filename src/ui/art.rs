@@ -230,8 +230,8 @@ mod cover_crop_tests {
 }
 
 /// Draws the card border once, then dispatches to a real rendered cover
-/// image (`images.cover`, when it's actually built for the track
-/// currently playing) or the hashed-color monogram placeholder --
+/// image (`images.cover`, when it's actually built for `current_uri`, the
+/// track currently playing, or `None` to force the placeholder) or the hashed-color monogram placeholder --
 /// exactly one of the two ever renders into `inner`, never both. Falling
 /// back to the placeholder is a complete, good-looking state on its own
 /// (not a degraded one), covering every non-error-worthy reason a real
@@ -240,7 +240,7 @@ mod cover_crop_tests {
 /// itself failing.
 pub(super) fn render_art(
     frame: &mut Frame,
-    app: &AppState,
+    current_uri: Option<&str>,
     images: &mut ImageState,
     artist: &str,
     album: &str,
@@ -265,7 +265,6 @@ pub(super) fn render_art(
         return;
     }
 
-    let current_uri = app.current_track_uri.as_deref();
     let cover = images
         .cover_image
         .as_ref()

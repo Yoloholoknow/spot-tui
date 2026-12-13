@@ -38,8 +38,8 @@ pub(super) fn toggle_buttons(app: &AppState) -> [(&'static str, Style, Action); 
     ]
 }
 
-/// `area` is the panel's full rect. Top to bottom: cover, title, artist, the
-/// toggles, then "up next" rows. Each part is dropped when the height runs out.
+/// `area` is the panel's full rect. Top to bottom: cover, title, artist,
+/// "Playing from" (when known), the toggles, then "up next" rows. Each part is dropped when the height runs out.
 /// `cover_only` (the Queue screen already lists the queue) omits the rows.
 pub(super) fn render_panel(
     frame: &mut Frame,
@@ -98,6 +98,16 @@ pub(super) fn render_panel(
     if y < bottom {
         frame.render_widget(
             Paragraph::new(truncate_width(artist, w)).style(Style::default().fg(DIM)),
+            row(y),
+        );
+        y += 1;
+    }
+    // Only with a row to spare below it, so the toggles are never pushed out.
+    if let Some(context) = playing_from(app)
+        && y.saturating_add(1) < bottom
+    {
+        frame.render_widget(
+            Paragraph::new(truncate_width(&context, w)).style(Style::default().fg(DIM)),
             row(y),
         );
         y += 1;
@@ -243,10 +253,55 @@ mod tests {
     }
 
     #[test]
+    fn panel_shows_playing_from_under_the_artist_when_set() {
+        let mut with = app(0);
+        with.context_label = Some("Road Trip".into());
+        let (hits, text) = draw(34, 40, &with, false);
+        let rows: Vec<&str> = text.lines().collect();
+        let artist = rows.iter().position(|r| r.contains("Now Artist")).unwrap();
+        assert!(
+            rows[artist + 1].contains("Playing from Road Trip"),
+            "{text}"
+        );
+        // Display only: the row is not a click target.
+        let y = (artist + 1) as u16;
+        assert!((0..34).all(|x| hits.at(x, y).is_none()));
+
+        for label in [None, Some(String::new()), Some("   ".into())] {
+            let mut without = app(0);
+            without.context_label = label;
+            let (_, text) = draw(34, 40, &without, false);
+            assert!(!text.contains("Playing from"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_long_cjk_playing_from_label_truncates_by_display_width() {
+        use unicode_width::UnicodeWidthChar;
+        let mut a = app(0);
+        a.context_label = Some("\u{591c}\u{306b}\u{99c6}\u{3051}\u{308b}".repeat(8));
+        let (_, text) = draw(34, 40, &a, false);
+        let row = text
+            .lines()
+            .find(|r| r.contains("Playing from"))
+            .expect("row shown");
+        assert!(row.contains('\u{2026}'), "truncated: {row}");
+        // The test buffer shows a wide character's second cell as a space, so
+        // the display width is counted from the characters themselves.
+        let wide = row.chars().filter(|c| c.width() == Some(2)).count();
+        let shown = "Playing from ".len() + 2 * wide + 1;
+        // Inner width is 32 (one column of margin each side).
+        assert!(wide > 0 && shown <= 32, "{shown} columns: {row}");
+    }
+
+    #[test]
     fn panel_survives_tiny_areas() {
         for (w, h) in [(0, 0), (1, 1), (34, 5), (34, 1), (3, 40), (34, 12)] {
             for cover_only in [false, true] {
                 draw(w, h, &app(6), cover_only);
+                let mut labelled = app(6);
+                labelled.context_label = Some("\u{591c}\u{306b}".repeat(20));
+                draw(w, h, &labelled, cover_only);
                 draw(
                     w,
                     h,

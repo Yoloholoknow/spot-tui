@@ -47,8 +47,13 @@ pub(super) fn render_stage(
     render_stage_text(frame, app, hits, lyrics_area, synced);
 }
 
+/// Rows the Stage header takes with its "Playing from" row: title, artist,
+/// context, blank.
+const STAGE_HEADER_WITH_CONTEXT: u16 = 4;
+
 /// What is playing, for when the panel is not there to say it: the title
-/// (bold) over artist and album (dim), centred, then a blank row. Nothing
+/// (bold) over artist and album (dim) and, when known and there is room,
+/// "Playing from {label}" (dim), centred, then a blank row. Nothing
 /// loaded: the one-line idle/reconnecting header instead. Returns the area left
 /// below it.
 fn render_stage_header(frame: &mut Frame, app: &AppState, area: Rect) -> Rect {
@@ -71,6 +76,15 @@ fn render_stage_header(frame: &mut Frame, app: &AppState, area: Rect) -> Rect {
                 truncate_width(&artist_album, w),
                 Style::default().fg(DIM),
             ));
+            // Only when the lyrics keep at least two rows below the header.
+            if let Some(context) = playing_from(app)
+                && area.height >= STAGE_HEADER_WITH_CONTEXT + 2
+            {
+                rows.push(centered(
+                    truncate_width(&context, w),
+                    Style::default().fg(DIM),
+                ));
+            }
         }
         _ => rows.push(centered(header(app, w), bold)),
     }
@@ -470,6 +484,50 @@ mod stage_tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn a_hidden_panel_puts_playing_from_in_the_stage_header() {
+        let mut app = app_with(synced(&SHEET), Some(0));
+        app.context_label = Some("Road Trip".into());
+        // 100 columns: panel hidden, so the Stage header carries it.
+        let (hits, buf) = draw(100, 30, &app, &mut ImageState::default());
+        let (_, artist_y) = find(&buf, "Some Artist").expect("artist row");
+        let (x, y) = find(&buf, "Playing from Road Trip").expect("context row");
+        assert_eq!(y, artist_y + 1);
+        assert_eq!(buf[(x, y)].fg, DIM);
+        assert!((0..100).all(|x| hits.at(x, y).is_none()));
+        // Panel shown: the panel says it, the Stage does not.
+        let (_, buf) = draw(160, 30, &app, &mut ImageState::default());
+        assert!(find(&buf, "Playing from").is_none());
+        // No label, or an empty one: no row.
+        app.context_label = Some(String::new());
+        let (_, buf) = draw(100, 30, &app, &mut ImageState::default());
+        assert!(find(&buf, "Playing from").is_none());
+        // Too short to spare the row: dropped, not squeezed.
+        app.context_label = Some("Road Trip".into());
+        for h in [1, 2, 3, 4, 5] {
+            let (_, buf) = draw(100, h, &app, &mut ImageState::default());
+            assert!(find(&buf, "Playing from").is_none(), "height {h}");
+        }
+    }
+
+    #[test]
+    fn a_long_cjk_playing_from_label_in_the_stage_header_truncates_by_display_width() {
+        use unicode_width::UnicodeWidthChar;
+        let mut app = app_with(synced(&SHEET), Some(0));
+        app.context_label = Some("\u{591c}\u{306b}\u{99c6}\u{3051}\u{308b}".repeat(8));
+        let (_, buf) = draw(40, 20, &app, &mut ImageState::default());
+        let row = (0..20)
+            .map(|y| row_text(&buf, y))
+            .find(|r| r.contains("Playing from"))
+            .expect("context row");
+        assert!(row.contains('\u{2026}'), "truncated: {row}");
+        // The test buffer shows a wide character's second cell as a space, so
+        // the display width is counted from the characters themselves.
+        let wide = row.chars().filter(|c| c.width() == Some(2)).count();
+        let shown = "Playing from ".len() + 2 * wide + 1;
+        assert!(wide > 0 && shown <= 40, "{shown} columns: {row}");
     }
 
     #[test]

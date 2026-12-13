@@ -26,6 +26,13 @@ pub(super) fn with_recommendation_marker(text: String, marked: bool) -> String {
     }
 }
 
+/// "Playing from {label}" for the playlist, album or collection playback
+/// started from, or `None` when there is no label (or only whitespace).
+pub(super) fn playing_from(app: &AppState) -> Option<String> {
+    let label = app.context_label.as_deref()?.trim();
+    (!label.is_empty()).then(|| format!("Playing from {label}"))
+}
+
 pub(super) fn header(app: &AppState, max_chars: usize) -> String {
     match (&app.track_artist, &app.track_title) {
         (Some(a), Some(t)) => {

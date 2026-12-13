@@ -9,6 +9,7 @@ mod now_playing;
 mod overlays;
 mod playbar;
 mod screens;
+mod shell;
 mod theme;
 
 use self::art::*;

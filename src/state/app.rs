@@ -71,6 +71,9 @@ pub struct AppState {
     pub panel_visible: bool,
     /// The playlists drawer beside the rail (`b`).
     pub drawer_open: bool,
+    /// Seek-bar drag in progress: the fraction the thumb is drawn at. The seek
+    /// itself is sent once, on release.
+    pub seek_drag: Option<f32>,
     pub search: SearchState,
     pub library: LibraryState,
     pub queue: QueueState,
@@ -153,6 +156,7 @@ impl AppState {
             sidebar_sel: 0,
             panel_visible: true,
             drawer_open: false,
+            seek_drag: None,
             library: LibraryState::new(),
             queue: QueueState::new(),
             devices: DevicesState::new(),

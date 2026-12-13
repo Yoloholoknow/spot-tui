@@ -103,6 +103,11 @@ fn text_input_active(app: &AppState) -> bool {
 }
 
 pub fn handle_key(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
+    route_key(ctx, key);
+    common::settle_drawer(ctx.app);
+}
+
+fn route_key(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
     // A result message lasts until the next key press.
     ctx.app.status = None;
 

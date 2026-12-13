@@ -56,18 +56,70 @@ impl Clicks {
 }
 
 pub fn handle_mouse(ctx: &mut KeyCtx<'_>, ev: MouseEvent) {
+    route_mouse(ctx, ev);
+    common::settle_drawer(ctx.app);
+}
+
+fn route_mouse(ctx: &mut KeyCtx<'_>, ev: MouseEvent) {
     // Overlays own the keyboard while open; until they register their own
     // targets (Task 10), the mouse must not reach the screen behind them.
     if overlay_open(ctx.app) {
+        ctx.app.seek_drag = None;
         return;
     }
     let Some(gesture) = ctx.clicks.classify(&ev, Instant::now()) else {
         return;
     };
-    let Some(action) = ctx.hits.resolve(ev.column, ev.row) else {
-        return;
-    };
-    dispatch(ctx, action, gesture);
+    let action = ctx.hits.resolve(ev.column, ev.row);
+    match seek_step(ctx.app, action.as_ref(), gesture) {
+        SeekStep::Seek(f) => seek_to(ctx, f),
+        SeekStep::Held => {}
+        SeekStep::Pass => {
+            if let Some(action) = action {
+                dispatch(ctx, action, gesture);
+            }
+        }
+    }
+}
+
+fn seek_to(ctx: &mut KeyCtx<'_>, f: f32) {
+    ctx.app.status = None;
+    let duration_ms = ctx.app.duration.as_millis();
+    if duration_ms > 0 {
+        let target = (f64::from(f.clamp(0.0, 1.0)) * duration_ms as f64) as u32;
+        let _ = ctx.spirc.set_position_ms(target);
+    }
+}
+
+/// What a gesture means for the seek bar.
+#[derive(Debug, PartialEq)]
+enum SeekStep {
+    /// Seek to this fraction now.
+    Seek(f32),
+    /// A drag in progress: only the drawn thumb moves.
+    Held,
+    /// Not a seek gesture; dispatch as usual.
+    Pass,
+}
+
+/// A click on the seek bar seeks at once. A drag only moves the drawn thumb
+/// (`app.seek_drag`), including while the pointer strays off the bar, and the
+/// release, wherever it lands, sends the one seek. Seeking on every drag event
+/// sent one per cell crossed.
+fn seek_step(app: &mut AppState, action: Option<&Action>, gesture: Gesture) -> SeekStep {
+    match (gesture, action) {
+        (Gesture::Release, _) => app.seek_drag.take().map_or(SeekStep::Pass, SeekStep::Seek),
+        (Gesture::Click | Gesture::Double, Some(Action::SeekTo(f))) => {
+            app.seek_drag = None;
+            SeekStep::Seek(*f)
+        }
+        (Gesture::Drag, Some(Action::SeekTo(f))) => {
+            app.seek_drag = Some(*f);
+            SeekStep::Held
+        }
+        (Gesture::Drag, _) if app.seek_drag.is_some() => SeekStep::Held,
+        _ => SeekStep::Pass,
+    }
 }
 
 fn overlay_open(app: &AppState) -> bool {
@@ -79,7 +131,7 @@ fn overlay_open(app: &AppState) -> bool {
 
 /// Applies `action` for `gesture`, through the same player calls and state
 /// changes as the matching keys. Buttons act on a click (a double click is
-/// two presses); the bars also follow a drag.
+/// two presses); the volume bar also follows a drag. Seeking is `seek_step`'s.
 fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
     // A result message lasts until the next input, as with keys.
     let press = matches!(gesture, Gesture::Click | Gesture::Double);
@@ -88,13 +140,6 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
         ctx.app.status = None;
     }
     match action {
-        Action::SeekTo(f) if press || drag => {
-            let duration_ms = ctx.app.duration.as_millis();
-            if duration_ms > 0 {
-                let target = (f64::from(f.clamp(0.0, 1.0)) * duration_ms as f64) as u32;
-                let _ = ctx.spirc.set_position_ms(target);
-            }
-        }
         Action::SetVolume(f) if press || drag => {
             let volume = (f64::from(f.clamp(0.0, 1.0)) * f64::from(u16::MAX)).round() as u16;
             let _ = ctx.spirc.set_volume(volume);
@@ -180,6 +225,63 @@ mod tests {
         assert_eq!(
             k.classify(&left(3, 4), t + Duration::from_millis(401)),
             Some(Gesture::Click)
+        );
+    }
+
+    fn app() -> AppState {
+        AppState::new(false, Default::default(), Default::default(), 0)
+    }
+
+    #[test]
+    fn dragging_the_seek_bar_seeks_once_on_release() {
+        let mut app = app();
+        let seeks = |steps: &[SeekStep]| {
+            steps
+                .iter()
+                .filter(|s| matches!(s, SeekStep::Seek(_)))
+                .count()
+        };
+        let mut steps = Vec::new();
+        for i in 0..60 {
+            let f = i as f32 / 80.0;
+            steps.push(seek_step(&mut app, Some(&Action::SeekTo(f)), Gesture::Drag));
+        }
+        assert_eq!(seeks(&steps), 0, "no seek while dragging");
+        assert_eq!(app.seek_drag, Some(59.0 / 80.0), "thumb follows the drag");
+        let release = seek_step(&mut app, Some(&Action::SeekTo(0.74)), Gesture::Release);
+        assert_eq!(release, SeekStep::Seek(59.0 / 80.0));
+        assert_eq!(app.seek_drag, None);
+        // Nothing pending: a second release is not a seek.
+        assert_eq!(seek_step(&mut app, None, Gesture::Release), SeekStep::Pass);
+    }
+
+    #[test]
+    fn release_after_the_drag_left_the_bar_seeks_to_the_last_bar_position() {
+        let mut app = app();
+        seek_step(&mut app, Some(&Action::SeekTo(0.3)), Gesture::Drag);
+        // Off the bar: over nothing, then over another control.
+        assert_eq!(seek_step(&mut app, None, Gesture::Drag), SeekStep::Held);
+        assert_eq!(
+            seek_step(&mut app, Some(&Action::Next), Gesture::Drag),
+            SeekStep::Held
+        );
+        assert_eq!(
+            seek_step(&mut app, Some(&Action::Next), Gesture::Release),
+            SeekStep::Seek(0.3)
+        );
+    }
+
+    #[test]
+    fn a_plain_click_on_the_seek_bar_seeks_immediately() {
+        let mut app = app();
+        assert_eq!(
+            seek_step(&mut app, Some(&Action::SeekTo(0.5)), Gesture::Click),
+            SeekStep::Seek(0.5)
+        );
+        assert_eq!(app.seek_drag, None);
+        assert_eq!(
+            seek_step(&mut app, Some(&Action::Next), Gesture::Click),
+            SeekStep::Pass
         );
     }
 

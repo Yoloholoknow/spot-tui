@@ -141,7 +141,11 @@ fn render_transport(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Re
             frame,
             &mut x,
             seek_w,
-            bar(seek_w, progress_ratio(app), fill),
+            bar(
+                seek_w,
+                app.seek_drag.map_or(progress_ratio(app), f64::from),
+                fill,
+            ),
             1,
         ) {
             hits.add(r, Action::SeekTo(0.0));
@@ -294,6 +298,22 @@ mod tests {
         let (x, len) =
             span_of(&hits, 120, 1, |a| matches!(a, Action::SetVolume(_))).expect("volume bar");
         assert_eq!(hits.resolve(x + len / 2, 1), Some(Action::SetVolume(0.5)));
+    }
+
+    #[test]
+    fn a_seek_drag_moves_the_drawn_thumb() {
+        let mut app = app();
+        app.seek_drag = Some(0.0);
+        let mut terminal = Terminal::new(TestBackend::new(120, 3)).unwrap();
+        let mut hits = Hits::default();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_bottom(frame, &app, &mut hits, area, "")
+            })
+            .unwrap();
+        let (x, _) = span_of(&hits, 120, 1, |a| matches!(a, Action::SeekTo(_))).unwrap();
+        assert_eq!(terminal.backend().buffer()[(x, 1)].symbol(), THUMB);
     }
 
     #[test]

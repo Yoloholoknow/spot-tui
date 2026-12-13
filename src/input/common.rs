@@ -80,6 +80,16 @@ pub fn toggle_drawer(app: &mut AppState) {
     }
 }
 
+/// The drawer belongs to the rail's focus: once focus is on Main (Tab, a key
+/// jump, a click on a rail entry, a quick-jump result...) it closes, so it can
+/// never hide Main's cursor or field. Run once after every input event, the
+/// single funnel all of those paths pass through.
+pub fn settle_drawer(app: &mut AppState) {
+    if app.nav.focus == Focus::Main {
+        app.drawer_open = false;
+    }
+}
+
 /// The rail entry for the screen on show, or Now Playing's.
 pub fn rail_index(app: &AppState) -> usize {
     SIDEBAR_ENTRIES
@@ -165,6 +175,38 @@ mod tests {
         let ctrl = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
         assert!(!layout_key(&mut app, ctrl));
         assert!(!app.drawer_open);
+    }
+
+    /// Each path that hands focus to Main, as it leaves `AppState`, followed
+    /// by the after-input funnel `handle_key`/`handle_mouse` run.
+    #[test]
+    fn drawer_closes_when_focus_moves_to_main() {
+        type FocusPath = (&'static str, fn(&mut AppState));
+        let paths: [FocusPath; 4] = [
+            ("Tab", |app| app.nav.toggle_focus()),
+            ("key jump (l)", |app| {
+                app.nav.goto(Screen::Library);
+                app.nav.focus = Focus::Main;
+            }),
+            ("mouse Goto / go_to_screen", |app| {
+                app.nav.goto(Screen::Search);
+                app.nav.focus = Focus::Main;
+            }),
+            ("help (?)", |app| {
+                app.nav.push(Screen::Help);
+                app.nav.focus = Focus::Main;
+            }),
+        ];
+        for (name, path) in paths {
+            let mut app = app();
+            assert!(layout_key(&mut app, key('b')));
+            assert!(app.drawer_open && app.nav.focus == Focus::Sidebar);
+            settle_drawer(&mut app);
+            assert!(app.drawer_open, "{name}: open while the drawer has focus");
+            path(&mut app);
+            settle_drawer(&mut app);
+            assert!(!app.drawer_open, "{name}: drawer left open over Main");
+        }
     }
 
     #[test]

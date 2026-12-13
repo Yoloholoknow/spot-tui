@@ -1,15 +1,24 @@
 //! Keys shared by (almost) every screen. Reached only when the focused
 //! screen's own handler did not consume the key.
 
-use super::{KeyCtx, shift};
+use super::{KeyCtx, is_plain, shift};
 use crate::api::library::PlaylistSummary;
 use crate::player::{SEEK_STEP_MS, mute_toggle, seek_target_ms};
-use crate::state::{ConfirmAction, PendingConfirm, Screen, TextPrompt, TextPromptAction};
+use crate::state::{
+    AppState, ConfirmAction, Focus, PendingConfirm, SIDEBAR_ENTRIES, Screen, TextPrompt,
+    TextPromptAction, sidebar_rows,
+};
 use crate::terminal::tmux_toggle_zoom;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
 
 pub fn handle(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
+    if layout_key(ctx.app, key) {
+        if ctx.app.drawer_open {
+            ctx.svc.ensure_loaded(ctx.app, Screen::YourPlaylists);
+        }
+        return;
+    }
     match key.code {
         KeyCode::Char(_) if shift(key, 'Q') => ctx.quit = true,
         KeyCode::Char('?') if *ctx.app.nav.top() != Screen::Help => ctx.app.nav.push(Screen::Help),
@@ -35,6 +44,48 @@ pub fn handle(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
         KeyCode::Char('c') => new_playlist_prompt(ctx),
         _ => {}
     }
+}
+
+/// Shell layout keys: `b` the playlists drawer, `\` the now-playing panel.
+/// Pure over `AppState` so it can be tested without a player. Returns whether
+/// the key was one of them.
+pub fn layout_key(app: &mut AppState, key: KeyEvent) -> bool {
+    let ctrl_alt = key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    if is_plain(key, 'b') {
+        toggle_drawer(app);
+    } else if key.code == KeyCode::Char('\\') && !ctrl_alt {
+        app.panel_visible = !app.panel_visible;
+    } else {
+        return false;
+    }
+    true
+}
+
+/// Opens or closes the playlists drawer. Opening hands the keyboard to it
+/// (focus on the rail/drawer, cursor on the first playlist), so arrows move
+/// through playlists straight away; closing with the cursor inside it moves
+/// the cursor back to the rail entry for the screen on show.
+pub fn toggle_drawer(app: &mut AppState) {
+    let menu = SIDEBAR_ENTRIES.len();
+    app.drawer_open = !app.drawer_open;
+    if app.drawer_open {
+        app.nav.focus = Focus::Sidebar;
+        if app.sidebar_sel < menu && sidebar_rows(app).len() > menu {
+            app.sidebar_sel = menu;
+        }
+    } else if app.sidebar_sel >= menu {
+        app.sidebar_sel = rail_index(app);
+    }
+}
+
+/// The rail entry for the screen on show, or Now Playing's.
+pub fn rail_index(app: &AppState) -> usize {
+    SIDEBAR_ENTRIES
+        .iter()
+        .position(|(_, s)| s == app.nav.top())
+        .unwrap_or(0)
 }
 
 pub fn new_playlist_prompt(ctx: &mut KeyCtx<'_>) {
@@ -87,4 +138,42 @@ pub fn delete_confirm(ctx: &mut KeyCtx<'_>, playlist: PlaylistSummary) {
         message: format!("Delete playlist \"{}\"? y/n", playlist.name),
         action: ConfirmAction::DeletePlaylist(playlist),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn app() -> AppState {
+        AppState::new(false, HashSet::new(), HashSet::new(), 0)
+    }
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn b_toggles_the_drawer() {
+        let mut app = app();
+        assert!(!app.drawer_open);
+        assert!(layout_key(&mut app, key('b')));
+        assert!(app.drawer_open);
+        assert!(layout_key(&mut app, key('b')));
+        assert!(!app.drawer_open);
+        // Ctrl+B is not `b`.
+        let ctrl = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+        assert!(!layout_key(&mut app, ctrl));
+        assert!(!app.drawer_open);
+    }
+
+    #[test]
+    fn backslash_toggles_the_panel() {
+        let mut app = app();
+        assert!(app.panel_visible);
+        assert!(layout_key(&mut app, key('\\')));
+        assert!(!app.panel_visible);
+        assert!(layout_key(&mut app, key('\\')));
+        assert!(app.panel_visible);
+    }
 }

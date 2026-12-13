@@ -18,7 +18,7 @@ use crate::terminal::{
     TerminalGuard, detect_graphics_picker, install_panic_hook, resume_tui, suspend_tui,
 };
 use crate::{api, auth, paths, pins, ui};
-use crossterm::event::{self, Event, KeyCode};
+use crossterm::event::{self, Event, KeyCode, MouseEventKind};
 use image::DynamicImage;
 use librespot_metadata::audio::UniqueFields;
 use librespot_playback::player::PlayerEvent;
@@ -517,6 +517,10 @@ impl Runtime {
                     self.images.sized_covers.clear();
                     self.images.big_lyrics.invalidate();
                 }
+                // Mouse capture turns on any-motion tracking, so every cell
+                // the pointer crosses arrives here. No handler wants plain
+                // moves (no hover), so they never reach input.
+                Event::Mouse(m) if m.kind == MouseEventKind::Moved => {}
                 ev @ (Event::Key(_) | Event::Mouse(_)) => {
                     // The registry from the last draw; borrowed apart from
                     // `scroll`, then put back so the next draw rebuilds it.

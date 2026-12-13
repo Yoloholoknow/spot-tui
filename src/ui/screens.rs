@@ -591,69 +591,6 @@ pub(super) fn render_display_list<T>(
     );
 }
 
-pub(super) fn render_sidebar(
-    frame: &mut Frame,
-    app: &AppState,
-    list_state: &mut ListState,
-    area: Rect,
-) {
-    let rows = sidebar_rows(app);
-    let mut items: Vec<ListItem> = Vec::with_capacity(rows.len() + 1);
-    let mut saw_playlists_header = false;
-    for (i, row) in rows.iter().enumerate() {
-        if matches!(row, SidebarRow::Playlist(_)) && !saw_playlists_header {
-            items.push(ListItem::new("PLAYLISTS").style(Style::default().fg(DIM)));
-            saw_playlists_header = true;
-        }
-        // Whether this is what Main is showing: checked against `top()`, not stack
-        // depth. `goto()` keeps NowPlaying at the root, so anything reached from the
-        // sidebar sits at depth 2.
-        let (text, is_open) = match row {
-            SidebarRow::Menu(label, screen) => (label.to_string(), app.nav.top() == screen),
-            SidebarRow::Playlist(p) => {
-                let marker = if app.pinned_playlists.contains(&p.uri) {
-                    "* "
-                } else {
-                    "  "
-                };
-                let is_open = *app.nav.top() == Screen::PlaylistDetail
-                    && app
-                        .playlist_detail
-                        .as_ref()
-                        .is_some_and(|pd| pd.playlist.uri == p.uri);
-                (format!("{marker}{}", p.name), is_open)
-            }
-        };
-        let is_cursor = app.nav.focus == Focus::Sidebar && i == app.sidebar_sel;
-        let mut style = Style::default();
-        if is_open {
-            style = style.fg(ACCENT).add_modifier(Modifier::BOLD);
-        }
-        if is_cursor {
-            style = style.add_modifier(Modifier::REVERSED);
-        }
-        items.push(ListItem::new(text).style(style));
-    }
-    // The "PLAYLISTS" header takes one visual row that `sidebar_sel` (an index into
-    // logical rows, no header) does not count, so shift the on-screen selection down
-    // by one once the cursor is on a playlist.
-    let header_offset = if saw_playlists_header && app.sidebar_sel >= SIDEBAR_ENTRIES.len() {
-        1
-    } else {
-        0
-    };
-    list_state.select(Some(app.sidebar_sel + header_offset));
-    frame.render_stateful_widget(
-        List::new(items).block(
-            Block::default()
-                .borders(Borders::RIGHT | Borders::TOP)
-                .border_style(focus_border_style(app.nav.focus == Focus::Sidebar)),
-        ),
-        area,
-        list_state,
-    );
-}
-
 pub(super) fn render_search(
     frame: &mut Frame,
     app: &AppState,

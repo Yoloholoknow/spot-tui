@@ -34,6 +34,30 @@ pub(super) fn truncate_ellipsis(s: &str, max: usize) -> String {
     out
 }
 
+/// Truncates to `max` terminal columns (display width, so CJK and other wide
+/// text cannot overrun), adding an ellipsis if anything was cut.
+pub(super) fn truncate_width(s: &str, max: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    if s.width() <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w > max - 1 {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.push('\u{2026}');
+    out
+}
+
 /// Accent when the pane has focus, dim otherwise. Always drawn, so nothing
 /// resizes when `Tab` moves focus.
 pub(super) fn focus_border_style(active: bool) -> Style {
@@ -47,6 +71,18 @@ pub(super) fn focus_border_style(active: bool) -> Style {
 #[cfg(test)]
 mod helper_tests {
     use super::*;
+
+    #[test]
+    fn truncate_width_counts_columns_not_chars() {
+        use unicode_width::UnicodeWidthStr;
+        assert_eq!(truncate_width("abc", 3), "abc");
+        assert_eq!(truncate_width("abcd", 3), "ab\u{2026}");
+        // Four 2-column chars in 5 columns: two fit beside the ellipsis.
+        let t = truncate_width("\u{65e5}\u{672c}\u{8a9e}\u{3067}", 5);
+        assert_eq!(t, "\u{65e5}\u{672c}\u{2026}");
+        assert!(t.width() <= 5);
+        assert_eq!(truncate_width("abc", 0), "");
+    }
 
     #[test]
     fn format_mmss_pads_single_digit_seconds() {

@@ -113,10 +113,6 @@ pub fn playback_modes(shuffle: bool, smart: bool, repeat: RepeatMode) -> [(&'sta
     ]
 }
 
-/// Cells `playback_modes` always occupies: shuffle (1), the smart-shuffle
-/// gap (1), repeat (2).
-pub const PLAYBACK_MODES_WIDTH: usize = 4;
-
 pub enum LyricsState {
     Idle,
     /// The Connect session dropped (network, sleep) and is being

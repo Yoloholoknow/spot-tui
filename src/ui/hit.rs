@@ -4,8 +4,8 @@
 use crate::state::Screen;
 use ratatui::layout::Rect;
 
-// Wired in Task 3/4.
-#[allow(dead_code)]
+/// What a click on a registered rect does. `SeekTo`/`SetVolume` are
+/// registered with a placeholder fraction; `Hits::resolve` fills in the real one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Goto(Screen),
@@ -15,16 +15,33 @@ pub enum Action {
     Prev,
     SeekTo(f32),
     SetVolume(f32),
+    // Wired in Tasks 5-10.
+    #[allow(dead_code)]
     ToggleShuffle,
+    #[allow(dead_code)]
     ToggleRepeat,
+    #[allow(dead_code)]
     ToggleLike,
-    Select { list: ListId, row: usize },
-    Activate { list: ListId, row: usize },
+    #[allow(dead_code)]
+    Select {
+        list: ListId,
+        row: usize,
+    },
+    #[allow(dead_code)]
+    Activate {
+        list: ListId,
+        row: usize,
+    },
+    #[allow(dead_code)]
     PlayQueueRow(usize),
+    #[allow(dead_code)]
     SortBy(usize),
+    #[allow(dead_code)]
     FilterFocus,
     OpenPlaylist(String),
+    #[allow(dead_code)]
     Overlay(OverlayAction),
+    /// Swallows a click (e.g. the drawer's empty space) without acting.
     None,
 }
 
@@ -61,25 +78,46 @@ pub struct Hits {
 }
 
 impl Hits {
-    // Wired in Task 4.
-    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.entries.clear();
     }
 
-    // Wired in Task 4.
-    #[allow(dead_code)]
     pub fn add(&mut self, rect: Rect, action: Action) {
         self.entries.push((rect, action));
     }
 
+    /// The action under `(x, y)`, with a bar's `SeekTo`/`SetVolume` fraction
+    /// filled in from where in the registered rect the point falls.
+    ///
+    /// The fraction is `(x - left) / width`, so the left edge is 0.0 and the
+    /// middle column of an even-width bar is exactly 0.5.
+    pub fn resolve(&self, x: u16, y: u16) -> Option<Action> {
+        let (rect, action) = self.entry_at(x, y)?;
+        let frac = || {
+            let off = f32::from(x.saturating_sub(rect.x));
+            (off / f32::from(rect.width.max(1))).clamp(0.0, 1.0)
+        };
+        Some(match action {
+            Action::SeekTo(_) => Action::SeekTo(frac()),
+            Action::SetVolume(_) => Action::SetVolume(frac()),
+            other => other.clone(),
+        })
+    }
+
+    /// The registered action as-is (no fraction filled in); tests use it to
+    /// find which cells a control covers.
+    #[cfg(test)]
     pub fn at(&self, x: u16, y: u16) -> Option<&Action> {
+        self.entry_at(x, y).map(|(_, a)| a)
+    }
+
+    fn entry_at(&self, x: u16, y: u16) -> Option<(Rect, &Action)> {
         let p = ratatui::layout::Position::new(x, y);
         self.entries
             .iter()
             .rev()
             .find(|(r, _)| !r.is_empty() && r.contains(p))
-            .map(|(_, a)| a)
+            .map(|(r, a)| (*r, a))
     }
 }
 

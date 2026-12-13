@@ -1,7 +1,8 @@
 //! Mouse handling: classify raw crossterm events into gestures, resolve the
 //! cell under the pointer against the last frame's hit registry, and dispatch.
 
-use super::KeyCtx;
+use super::{KeyCtx, common, go_to_screen, sidebar};
+use crate::state::{AppState, Fetch, Screen};
 use crate::ui::Action;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
@@ -55,20 +56,80 @@ impl Clicks {
 }
 
 pub fn handle_mouse(ctx: &mut KeyCtx<'_>, ev: MouseEvent) {
+    // Overlays own the keyboard while open; until they register their own
+    // targets (Task 10), the mouse must not reach the screen behind them.
+    if overlay_open(ctx.app) {
+        return;
+    }
     let Some(gesture) = ctx.clicks.classify(&ev, Instant::now()) else {
         return;
     };
-    // Clone to release the borrow of `ctx.hits` before `dispatch` takes `ctx`.
-    let Some(action) = ctx.hits.at(ev.column, ev.row).cloned() else {
+    let Some(action) = ctx.hits.resolve(ev.column, ev.row) else {
         return;
     };
     dispatch(ctx, action, gesture);
 }
 
-/// Applies `action` for `gesture`. Task 4 fills this in; until then the
-/// registry is empty, so nothing reaches here and every arm is a no-op.
-fn dispatch(_ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
-    let _ = (action, gesture);
+fn overlay_open(app: &AppState) -> bool {
+    app.pending_confirm.is_some()
+        || app.text_prompt.is_some()
+        || app.playlist_picker.is_some()
+        || app.quick_jump.is_some()
+}
+
+/// Applies `action` for `gesture`, through the same player calls and state
+/// changes as the matching keys. Buttons act on a click (a double click is
+/// two presses); the bars also follow a drag.
+fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
+    // A result message lasts until the next input, as with keys.
+    let press = matches!(gesture, Gesture::Click | Gesture::Double);
+    let drag = gesture == Gesture::Drag;
+    if press || drag {
+        ctx.app.status = None;
+    }
+    match action {
+        Action::SeekTo(f) if press || drag => {
+            let duration_ms = ctx.app.duration.as_millis();
+            if duration_ms > 0 {
+                let target = (f64::from(f.clamp(0.0, 1.0)) * duration_ms as f64) as u32;
+                let _ = ctx.spirc.set_position_ms(target);
+            }
+        }
+        Action::SetVolume(f) if press || drag => {
+            let volume = (f64::from(f.clamp(0.0, 1.0)) * f64::from(u16::MAX)).round() as u16;
+            let _ = ctx.spirc.set_volume(volume);
+        }
+        _ if !press => {}
+        Action::Goto(screen) => {
+            ctx.app.drawer_open = false;
+            go_to_screen(ctx, screen);
+        }
+        Action::PlayPause => {
+            let _ = ctx.spirc.play_pause();
+        }
+        Action::Next => {
+            let _ = ctx.spirc.next();
+        }
+        Action::Prev => {
+            let _ = ctx.spirc.prev();
+        }
+        Action::OpenDrawer => {
+            common::toggle_drawer(ctx.app);
+            if ctx.app.drawer_open {
+                ctx.svc.ensure_loaded(ctx.app, Screen::YourPlaylists);
+            }
+        }
+        Action::OpenPlaylist(uri) => {
+            let playlist = match &ctx.app.library.playlists {
+                Fetch::Ready(items) => items.iter().find(|p| p.uri == uri).cloned(),
+                _ => None,
+            };
+            if let Some(playlist) = playlist {
+                sidebar::open_playlist(ctx, playlist);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

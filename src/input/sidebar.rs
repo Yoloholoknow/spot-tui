@@ -1,8 +1,10 @@
-//! Keys while the sidebar has focus.
+//! Keys while the rail/drawer has focus (`Focus::Sidebar`). The cursor walks
+//! `sidebar_rows`: its menu rows are the rail's entries, its playlist rows the
+//! drawer's, so moving onto a playlist opens the drawer.
 
 use super::{KeyCtx, common, go_to_screen, is_plain, is_shift_char};
 use crate::pins;
-use crate::state::{Focus, Screen, SidebarRow, sidebar_rows};
+use crate::state::{Focus, SIDEBAR_ENTRIES, Screen, SidebarRow, sidebar_rows};
 use crossterm::event::{KeyCode, KeyEvent};
 
 pub fn handle(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
@@ -33,9 +35,13 @@ pub fn handle(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
         KeyCode::Down => {
             let rows = sidebar_rows(ctx.app).len();
             ctx.app.sidebar_sel = (ctx.app.sidebar_sel + 1).min(rows.saturating_sub(1));
+            if ctx.app.sidebar_sel >= SIDEBAR_ENTRIES.len() {
+                ctx.app.drawer_open = true;
+            }
         }
-        // Right drills into the selected row, like yazi/ranger. Left has
-        // nothing further left to go to.
+        // Esc or Left inside the open drawer closes it, back to the rail.
+        KeyCode::Esc | KeyCode::Left if ctx.app.drawer_open => common::toggle_drawer(ctx.app),
+        // Right drills into the selected row, like yazi/ranger.
         KeyCode::Enter | KeyCode::Right => activate_selected(ctx),
         _ => return false,
     }
@@ -66,11 +72,19 @@ fn activate_selected(ctx: &mut KeyCtx<'_>) {
         None => None,
     };
     match action {
-        Some(Action::Goto(screen)) => go_to_screen(ctx, screen),
-        Some(Action::OpenPlaylist(playlist)) => {
-            ctx.svc.open_playlist_detail(ctx.app, playlist);
-            ctx.app.nav.focus = Focus::Main;
+        Some(Action::Goto(screen)) => {
+            ctx.app.drawer_open = false;
+            go_to_screen(ctx, screen);
         }
+        Some(Action::OpenPlaylist(playlist)) => open_playlist(ctx, playlist),
         None => {}
     }
+}
+
+/// Opens `playlist` from the drawer (key or click): the drawer closes and the
+/// main pane takes focus.
+pub fn open_playlist(ctx: &mut KeyCtx<'_>, playlist: crate::api::library::PlaylistSummary) {
+    ctx.app.drawer_open = false;
+    ctx.svc.open_playlist_detail(ctx.app, playlist);
+    ctx.app.nav.focus = Focus::Main;
 }

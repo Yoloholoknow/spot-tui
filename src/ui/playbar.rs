@@ -1,35 +1,10 @@
 use super::*;
 
-pub(super) fn render_playbar(frame: &mut Frame, app: &AppState, area: Rect) {
-    // 28 is the room the icon, time, and volume readouts already need; the
-    // always-present shuffle/repeat toggles (plus their 3-space gap) come
-    // out of the title's share.
-    let title_room = (area.width as usize).saturating_sub(28 + 3 + PLAYBACK_MODES_WIDTH);
-    let [shuffle, smart, repeat] = playback_modes(app.shuffle, app.smart_shuffle, app.repeat);
-    let toggle_style = |on: bool| Style::default().fg(if on { ACCENT } else { DIM });
-    let spans = vec![
-        Span::raw(format!(
-            "{} {}   {}   {}   ",
-            playing_icon(app),
-            header(app, title_room),
-            time_readout(app),
-            volume_readout(app),
-        )),
-        Span::styled(shuffle.0, toggle_style(shuffle.1)),
-        Span::styled(smart.0, toggle_style(smart.1)),
-        Span::styled(repeat.0, toggle_style(repeat.1)),
-    ];
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).block(Block::default().borders(Borders::TOP)),
-        area,
-    );
-}
-
 /// Play state, time, volume and the shuffle/repeat toggles, for the Now Playing
-/// layouts (the playbar builds the same tail after its title).
+/// layouts.
 pub(super) fn status_line(app: &AppState) -> Line<'static> {
-    // Words, not the playbar's glyphs: those are a single small cell each, too
-    // easy to miss on a screen this big. On is bold accent, off is dim.
+    // Words, not `playback_modes`' glyphs: those are a single small cell each,
+    // too easy to miss on a screen this big. On is bold accent, off is dim.
     let [shuffle, smart, repeat] = playback_modes(app.shuffle, app.smart_shuffle, app.repeat);
     let liked = app.current_track_liked() == Some(true);
     let style = |on: bool| {
@@ -80,48 +55,6 @@ pub(super) fn marked_title(app: &AppState, title: &str) -> String {
             .as_deref()
             .is_some_and(|u| recommended(app, u)),
     )
-}
-
-pub(super) fn render_status(frame: &mut Frame, app: &AppState, area: Rect) {
-    // Move mode's key hints live here, not in the one-line header, which does not
-    // wrap. Checked before `app.status`: Enter and Esc clear move mode before any
-    // mutation is dispatched, so no result can land while this is showing.
-    if *app.nav.top() == Screen::PlaylistDetail
-        && app
-            .playlist_detail
-            .as_ref()
-            .is_some_and(|pd| pd.move_mode.is_some())
-    {
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    "MOVE MODE",
-                    Style::default().fg(WARN).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "  \u{2191}/\u{2193} relocate, g jump to position, Enter confirm, Esc cancel",
-                    Style::default().fg(DIM),
-                ),
-            ])),
-            area,
-        );
-        return;
-    }
-    // A mutation's result takes over this line until the next key press; the
-    // depth readout resumes after.
-    if let Some((message, is_error)) = &app.status {
-        let color = if *is_error { DANGER } else { ACCENT };
-        frame.render_widget(
-            Paragraph::new(message.clone()).style(Style::default().fg(color)),
-            area,
-        );
-        return;
-    }
-    let text = format!(
-        "stack depth {} \u{2014} Tab switch pane, Esc back",
-        app.nav.depth()
-    );
-    frame.render_widget(Paragraph::new(text).style(Style::default().fg(DIM)), area);
 }
 
 /// Marks a track smart shuffle added, as opposed to one from the playlist

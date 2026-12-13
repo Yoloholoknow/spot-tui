@@ -1,14 +1,16 @@
-//! ratatui rendering: sidebar + main pane + playbar layout, and the
-//! fullscreen Now Playing layout.
+//! ratatui rendering: the shell (icon rail, main area, now-playing panel,
+//! bottom bar; see `shell`), and the fullscreen Now Playing layout.
 
 mod art;
 mod big_lyrics;
+mod bottom;
 mod help;
 mod hit;
 mod lyrics_view;
 mod now_playing;
 mod overlays;
 mod playbar;
+mod rail;
 mod screens;
 mod shell;
 mod theme;
@@ -16,6 +18,7 @@ mod theme;
 use self::art::*;
 pub use self::big_lyrics::BigLyrics;
 use self::big_lyrics::{Anchor, render_big_lyrics};
+use self::bottom::*;
 use self::help::*;
 pub use self::hit::{Action, Hits};
 pub use self::lyrics_view::word_sweep_active;
@@ -23,6 +26,7 @@ use self::lyrics_view::*;
 use self::now_playing::*;
 use self::overlays::*;
 use self::playbar::*;
+use self::rail::*;
 use self::screens::*;
 use self::theme::*;
 
@@ -45,7 +49,6 @@ use std::time::Duration;
 /// while reading other `AppState` fields, which one struct would not allow.
 #[derive(Default)]
 pub struct ScrollState {
-    pub sidebar: ListState,
     pub search: ListState,
     pub liked_songs: ListState,
     pub saved_albums: ListState,
@@ -63,8 +66,6 @@ pub struct ScrollState {
     /// the real height, so key handlers can change it blindly.
     pub help: u16,
     /// Click targets registered during the current frame.
-    // Wired in Task 3/4.
-    #[allow(dead_code)]
     pub hits: hit::Hits,
 }
 
@@ -202,6 +203,8 @@ pub fn render(
     scroll: &mut ScrollState,
     images: &mut ImageState,
 ) {
+    // Rebuilt every frame, so a click can only ever hit what is on screen now.
+    scroll.hits.clear();
     if app.fullscreen && *app.nav.top() == Screen::NowPlaying {
         render_fullscreen(frame, app, images);
         render_overlays(
@@ -214,29 +217,15 @@ pub fn render(
     }
 
     let area = frame.area();
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(2),
-            Constraint::Length(1),
-        ])
-        .split(area);
-    let (body_area, playbar_area, status_area) = (outer[0], outer[1], outer[2]);
+    let shell = shell::shell_areas(area, app.panel_visible, *app.nav.top());
 
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(22), Constraint::Min(1)])
-        .split(body_area);
-    let (sidebar_area, main_area) = (body[0], body[1]);
-
-    render_sidebar(frame, app, &mut scroll.sidebar, sidebar_area);
+    render_rail(frame, app, &mut scroll.hits, shell.rail);
 
     let main_block = Block::default()
         .borders(Borders::TOP)
         .border_style(focus_border_style(app.nav.focus == Focus::Main));
-    let main_area = main_block.inner(main_area);
-    frame.render_widget(main_block, body[1]);
+    let main_area = main_block.inner(shell.main);
+    frame.render_widget(main_block, shell.main);
 
     match app.nav.top() {
         Screen::Search => render_search(frame, app, &mut scroll.search, main_area),
@@ -294,14 +283,39 @@ pub fn render(
         }
         Screen::AlbumDetail => render_album_detail(frame, app, &mut scroll.album_detail, main_area),
     }
-    render_playbar(frame, app, playbar_area);
-    render_status(frame, app, status_area);
+    // Task 5: the now-playing panel goes in `shell.panel`; blank until then.
+    if app.drawer_open {
+        render_drawer(frame, app, &mut scroll.hits, drawer_rect(shell.main));
+    }
+    let footer = Rect {
+        y: shell.bottom.y,
+        height: shell.bottom.height.saturating_add(shell.hint.height),
+        ..area
+    };
+    render_bottom(frame, app, &mut scroll.hits, footer, &hint_text(app));
     render_overlays(
         frame,
         app,
         &mut scroll.playlist_picker,
         &mut scroll.quick_jump,
     );
+}
+
+/// The hint row's key reminder for whichever pane has focus. On the rail it
+/// also names the entry under the cursor, since the icons alone are terse.
+fn hint_text(app: &AppState) -> String {
+    const KEYS: &str = "b playlists  \\ panel  ? help";
+    if app.nav.focus == Focus::Main {
+        return format!("Esc back  Tab rail  {KEYS}");
+    }
+    match sidebar_rows(app).get(app.sidebar_sel) {
+        Some(SidebarRow::Menu(label, _)) => {
+            format!("{label}  \u{b7}  \u{2191}/\u{2193} move  Enter open  Tab main  {KEYS}")
+        }
+        _ => {
+            format!("\u{2191}/\u{2193} move  Enter open  Shift+P pin  Esc close  Tab main  {KEYS}")
+        }
+    }
 }
 
 /// Draws the active overlay, if any, over everything else this frame (fullscreen
@@ -320,5 +334,74 @@ pub fn render_overlays(
         render_playlist_picker_overlay(frame, app, picker, picker_list_state);
     } else if let Some(qj) = &app.quick_jump {
         render_quick_jump_overlay(frame, app, qj, quick_jump_list_state);
+    }
+}
+
+#[cfg(test)]
+mod shell_render_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::collections::HashSet;
+
+    const SCREENS: [Screen; 13] = [
+        Screen::NowPlaying,
+        Screen::Search,
+        Screen::Library,
+        Screen::LikedSongs,
+        Screen::SavedAlbums,
+        Screen::FollowedArtists,
+        Screen::YourPlaylists,
+        Screen::PlaylistDetail,
+        Screen::Help,
+        Screen::Queue,
+        Screen::Devices,
+        Screen::ArtistDetail,
+        Screen::AlbumDetail,
+    ];
+
+    fn frame_hits(w: u16, h: u16, app: &AppState) -> Hits {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut scroll = ScrollState::default();
+        let mut images = ImageState::default();
+        terminal
+            .draw(|f| render(f, app, &mut scroll, &mut images))
+            .unwrap();
+        scroll.hits
+    }
+
+    #[test]
+    fn every_screen_renders_at_tiny_and_large_sizes_without_panicking() {
+        for drawer in [false, true] {
+            for screen in SCREENS {
+                let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+                app.drawer_open = drawer;
+                app.nav.goto(screen);
+                for (w, h) in [(1, 1), (6, 3), (40, 10), (80, 24), (160, 40)] {
+                    frame_hits(w, h, &app);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_registers_rail_and_transport_targets() {
+        let app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+        let hits = frame_hits(160, 40, &app);
+        // Rail column, and the transport row (second from the bottom).
+        assert!(matches!(hits.at(1, 4), Some(Action::Goto(_))));
+        assert_eq!(hits.at(2, 38), Some(&Action::Prev));
+    }
+
+    #[test]
+    fn hits_are_rebuilt_each_frame_not_accumulated() {
+        let app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut scroll = ScrollState::default();
+        let mut images = ImageState::default();
+        scroll.hits.add(Rect::new(70, 5, 5, 5), Action::Next);
+        terminal
+            .draw(|f| render(f, &app, &mut scroll, &mut images))
+            .unwrap();
+        assert_ne!(scroll.hits.at(72, 7), Some(&Action::Next));
     }
 }

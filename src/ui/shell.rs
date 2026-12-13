@@ -11,7 +11,6 @@ pub const BOTTOM_HEIGHT: u16 = 2;
 pub const HINT_HEIGHT: u16 = 1;
 
 /// Regions of the screen. `main` excludes the rail, panel and bottom rows.
-#[allow(dead_code)] // Task 4 wires this into render
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShellAreas {
     pub rail: Rect,
@@ -21,7 +20,6 @@ pub struct ShellAreas {
     pub hint: Rect,
 }
 
-#[allow(dead_code)] // Task 4 wires this into render
 pub fn shell_areas(area: Rect, panel_visible: bool, screen: Screen) -> ShellAreas {
     let footer = (BOTTOM_HEIGHT + HINT_HEIGHT).min(area.height);
     let body_h = area.height - footer;

@@ -38,6 +38,8 @@ pub(super) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "jump to Search (Sidebar, Now Playing) or open a list's filter",
             ),
             ("l", "jump to Library"),
+            ("b", "open / close the playlists drawer"),
+            ("\\", "show / hide the now-playing panel"),
             (
                 "f",
                 "fullscreen Now Playing/lyrics -- jumps there from anywhere; toggles off if already there",

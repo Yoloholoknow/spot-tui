@@ -63,7 +63,14 @@ pub struct AppState {
     /// across track changes, since mute is a device state.
     pub muted_volume: Option<u16>,
     pub nav: Nav,
+    /// Cursor over `sidebar_rows`: the menu rows are drawn as the icon rail,
+    /// the playlist rows in the drawer.
     pub sidebar_sel: usize,
+    /// The now-playing panel on the right (`\`). It also hides on its own on
+    /// narrow terminals and on Help; see `ui::shell`.
+    pub panel_visible: bool,
+    /// The playlists drawer beside the rail (`b`).
+    pub drawer_open: bool,
     pub search: SearchState,
     pub library: LibraryState,
     pub queue: QueueState,
@@ -144,6 +151,8 @@ impl AppState {
             muted_volume: None,
             nav: Nav::new(),
             sidebar_sel: 0,
+            panel_visible: true,
+            drawer_open: false,
             library: LibraryState::new(),
             queue: QueueState::new(),
             devices: DevicesState::new(),

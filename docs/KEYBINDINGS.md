@@ -19,6 +19,8 @@ typed into, except where noted.
 | `t` | Toggle romanized lyrics |
 | `f` | Fullscreen Now Playing; jumps there from anywhere |
 | `l` | Go to Library |
+| `b` | Open / close the playlists drawer (focus moves into it) |
+| `\` | Show / hide the now-playing panel (it also hides under 110 columns and on Help) |
 | `/` | Go to Search (sidebar, Now Playing), or open a list's filter |
 | `Ctrl+P` | Quick jump: find any playlist, liked track, artist, album, device or screen by name, or choose **Sign out**. Works mid-query in Search; press again to close |
 | `c` | Create a playlist |
@@ -36,12 +38,13 @@ typed into, except where noted.
 | `Shift+L` | Like the playing track |
 | `v` / `Shift+V` | Open the playing track's album / artist |
 
-## Sidebar
+## Rail and playlists drawer
 
 | Key | Action |
 |-----|--------|
-| `↑` / `↓` | Move |
+| `↑` / `↓` | Move; moving past the rail's last entry opens the drawer |
 | `Enter` / `→` | Open |
+| `Esc` / `←` | Close the drawer (when open) |
 | `Shift+P` | Pin / unpin the selected playlist |
 
 ## Lists (Liked Songs, Saved Albums, Followed Artists, Your Playlists, Playlist Detail)

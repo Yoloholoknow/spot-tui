@@ -25,9 +25,8 @@ pub(super) fn render_library_home(frame: &mut Frame, app: &AppState, area: Rect)
     frame.render_stateful_widget(List::new(items), chunks[1], &mut state);
 }
 
-/// Not the shared `render_list_screen`: pinned tracks (a local-only feature, see
-/// `pins.rs`) bubble to the top and get a marker glyph, which the generic renderer
-/// has no notion of.
+/// Playlist Detail: pinned tracks (a local-only feature, see `pins.rs`) bubble
+/// to the top and get a marker glyph; move mode marks the moving row instead.
 pub(super) fn render_playlist_detail(
     frame: &mut Frame,
     app: &AppState,

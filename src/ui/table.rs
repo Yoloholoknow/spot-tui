@@ -3,10 +3,11 @@
 //!
 //! Layout, top to bottom: a bold title row, a dim header row, then the rows.
 //! Each row starts with a two-cell gutter holding the playing (`▶`) or pinned
-//! (`*`) marker. A click on the gutter activates the row (as Enter does); a
-//! click anywhere else on it selects it, and a double click there activates it
-//! (see `input::mouse`). The cursor is reverse video, never a colour fill: the
-//! terminal background shows through everywhere else.
+//! (`*`) marker. The gutter registers `Activate` and the rest of the row
+//! `Select`, but both mean the same to the mouse (`input::mouse::row_op`): a
+//! click selects the row, a double click activates it (as Enter does). A
+//! single click never plays or skips. The cursor is reverse video, never a
+//! colour fill: the terminal background shows through everywhere else.
 
 use super::hit::{Action, Hits, ListId};
 use super::theme::{ACCENT, DIM, truncate_width};

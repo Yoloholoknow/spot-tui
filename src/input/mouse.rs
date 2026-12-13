@@ -160,20 +160,17 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
         ctx.app.status = None;
     }
     match action {
-        // The wheel over a table moves its cursor, as Up/Down do.
-        Action::Select { list, .. } | Action::Activate { list, .. }
-            if matches!(gesture, Gesture::ScrollUp | Gesture::ScrollDown) =>
-        {
-            if table_len(ctx.app, list).is_some() {
+        Action::Select { .. } | Action::Activate { .. } => match row_op(&action, gesture) {
+            Some(RowOp::Select(list, row)) => {
+                select_row(ctx.app, list, row);
+            }
+            Some(RowOp::Activate(list, row)) => activate_row(ctx, list, row),
+            Some(RowOp::Scroll(list, code)) if table_len(ctx.app, list).is_some() => {
                 ctx.app.nav.focus = Focus::Main;
-                let code = if gesture == Gesture::ScrollUp {
-                    KeyCode::Up
-                } else {
-                    KeyCode::Down
-                };
                 screen_key(ctx, KeyEvent::from(code));
             }
-        }
+            Some(RowOp::Scroll(..)) | None => {}
+        },
         Action::SetVolume(f) if press || drag => {
             let volume = (f64::from(f.clamp(0.0, 1.0)) * f64::from(u16::MAX)).round() as u16;
             let _ = ctx.spirc.set_volume(volume);
@@ -207,18 +204,6 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
                 let _ = ctx.spirc.set_position_ms(target);
             }
         }
-        // A click selects a row; a double click (whose first click already
-        // selected it) activates it. The gutter activates on one click.
-        Action::Select { list, row } => {
-            if gesture == Gesture::Double {
-                activate_row(ctx, list, row);
-            } else {
-                select_row(ctx.app, list, row);
-            }
-        }
-        Action::Activate { list, row } if gesture == Gesture::Click => {
-            activate_row(ctx, list, row);
-        }
         // The table's sort is the `o` toggle, whichever header was clicked.
         Action::SortBy(_) => {
             if let Some(list) = filter_list(ctx.app) {
@@ -245,6 +230,34 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
             }
         }
         _ => {}
+    }
+}
+
+/// What a gesture on a table row does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowOp {
+    /// Move the cursor to the row.
+    Select(ListId, usize),
+    /// Press Enter on the row (play, open, or skip to it).
+    Activate(ListId, usize),
+    /// Move the list's cursor as this key does (the wheel).
+    Scroll(ListId, KeyCode),
+}
+
+/// The row operation for `gesture` on a row target. The gutter (`Activate`)
+/// and the rest of the row (`Select`) behave alike: a click only selects, and
+/// a double click (whose first click already selected) activates, so a stray
+/// click never plays or skips. Right click and drag do nothing here.
+fn row_op(action: &Action, gesture: Gesture) -> Option<RowOp> {
+    let (Action::Select { list, row } | Action::Activate { list, row }) = *action else {
+        return None;
+    };
+    match gesture {
+        Gesture::Click => Some(RowOp::Select(list, row)),
+        Gesture::Double => Some(RowOp::Activate(list, row)),
+        Gesture::ScrollUp => Some(RowOp::Scroll(list, KeyCode::Up)),
+        Gesture::ScrollDown => Some(RowOp::Scroll(list, KeyCode::Down)),
+        Gesture::Right | Gesture::Drag | Gesture::Release => None,
     }
 }
 
@@ -537,6 +550,60 @@ mod tests {
         assert!(select_row(&mut app, ListId::Queue, 2));
         assert_eq!(app.queue.selected, 2);
         assert_eq!(filter_list(&app), None);
+    }
+
+    #[test]
+    fn a_row_click_selects_and_a_double_click_activates() {
+        let list = ListId::Liked;
+        let body = Action::Select { list, row: 3 };
+        let gutter = Action::Activate { list, row: 3 };
+        for target in [&body, &gutter] {
+            assert_eq!(
+                row_op(target, Gesture::Click),
+                Some(RowOp::Select(list, 3)),
+                "{target:?}: a click only selects"
+            );
+            assert_eq!(
+                row_op(target, Gesture::Double),
+                Some(RowOp::Activate(list, 3)),
+                "{target:?}: double click activates"
+            );
+            assert_eq!(row_op(target, Gesture::Right), None);
+            assert_eq!(row_op(target, Gesture::Drag), None);
+            assert_eq!(row_op(target, Gesture::Release), None);
+            assert_eq!(
+                row_op(target, Gesture::ScrollUp),
+                Some(RowOp::Scroll(list, KeyCode::Up))
+            );
+            assert_eq!(
+                row_op(target, Gesture::ScrollDown),
+                Some(RowOp::Scroll(list, KeyCode::Down))
+            );
+        }
+        assert_eq!(row_op(&Action::Next, Gesture::Click), None);
+    }
+
+    #[test]
+    fn a_double_click_on_the_gutter_activates_exactly_once() {
+        // The real event sequence: press, then a second press classified Double.
+        let mut k = Clicks::default();
+        let t = Instant::now();
+        let gutter = Action::Activate {
+            list: ListId::Queue,
+            row: 0,
+        };
+        let ops: Vec<_> = [t, t + Duration::from_millis(100)]
+            .into_iter()
+            .filter_map(|at| k.classify(&left(0, 4), at))
+            .filter_map(|g| row_op(&gutter, g))
+            .collect();
+        assert_eq!(
+            ops,
+            vec![
+                RowOp::Select(ListId::Queue, 0),
+                RowOp::Activate(ListId::Queue, 0)
+            ]
+        );
     }
 
     #[test]

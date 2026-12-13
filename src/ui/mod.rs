@@ -4,6 +4,7 @@
 mod art;
 mod big_lyrics;
 mod help;
+mod hit;
 mod lyrics_view;
 mod now_playing;
 mod overlays;
@@ -60,6 +61,10 @@ pub struct ScrollState {
     /// Help is read, not navigated item by item. Clamped inside `render_help` against
     /// the real height, so key handlers can change it blindly.
     pub help: u16,
+    /// Click targets registered during the current frame.
+    // Wired in Task 3/4.
+    #[allow(dead_code)]
+    pub hits: hit::Hits,
 }
 
 /// Album art state, threaded through `render` like `ScrollState` (it is mutable

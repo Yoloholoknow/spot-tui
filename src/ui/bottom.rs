@@ -95,6 +95,20 @@ fn render_transport(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Re
     }
     x = x.saturating_add(2);
 
+    // like/shuffle/repeat live in the panel; with it hidden they sit here, when
+    // there is room to keep the seek bar usable.
+    if area.width >= 80 && !shell::panel_shown(area.width, app.panel_visible, *app.nav.top()) {
+        for (glyph, style, action) in toggle_buttons(app) {
+            let content = Line::from(format!(" {glyph} "))
+                .alignment(Alignment::Center)
+                .style(style);
+            if let Some(r) = put(frame, &mut x, TOGGLE_W, content, 0) {
+                hits.add(r, action);
+            }
+        }
+        x = x.saturating_add(2);
+    }
+
     // Volume goes on the right edge, so reserve it before the middle grows.
     let show_volume = area.width >= 60;
     let volume_w = if show_volume { 4 + VOLUME_BAR_W + 1 } else { 0 };
@@ -314,6 +328,32 @@ mod tests {
             .unwrap();
         let (x, _) = span_of(&hits, 120, 1, |a| matches!(a, Action::SeekTo(_))).unwrap();
         assert_eq!(terminal.backend().buffer()[(x, 1)].symbol(), THUMB);
+    }
+
+    #[test]
+    fn toggles_sit_in_the_bar_only_when_the_panel_is_hidden() {
+        let toggles = |hits: &Hits, w: u16| {
+            [
+                Action::ToggleLike,
+                Action::ToggleShuffle,
+                Action::ToggleRepeat,
+            ]
+            .map(|a| span_of(hits, w, 1, |x| *x == a).is_some())
+        };
+        // 120 wide with the panel visible: they live in the panel.
+        assert_eq!(toggles(&draw(120, 3, &app()), 120), [false; 3]);
+        let mut hidden = app();
+        hidden.panel_visible = false;
+        assert_eq!(toggles(&draw(120, 3, &hidden), 120), [true; 3]);
+        // Narrow terminal: panel hidden by width.
+        for w in [80u16, 81, 100] {
+            let hits = draw(w, 3, &app());
+            assert_eq!(toggles(&hits, w), [true; 3], "w={w}");
+            let (x, len) =
+                span_of(&hits, w, 1, |a| matches!(a, Action::SeekTo(_))).expect("seek bar kept");
+            assert_eq!(hits.resolve(x + len / 2, 1), Some(Action::SeekTo(0.5)));
+        }
+        assert_eq!(toggles(&draw(70, 3, &app()), 70), [false; 3]);
     }
 
     #[test]

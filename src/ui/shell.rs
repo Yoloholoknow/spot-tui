@@ -20,6 +20,11 @@ pub struct ShellAreas {
     pub hint: Rect,
 }
 
+/// Whether the now-playing panel is drawn at all.
+pub fn panel_shown(width: u16, panel_visible: bool, screen: Screen) -> bool {
+    panel_visible && screen != Screen::Help && width >= PANEL_MIN_TERM_WIDTH
+}
+
 pub fn shell_areas(area: Rect, panel_visible: bool, screen: Screen) -> ShellAreas {
     let footer = (BOTTOM_HEIGHT + HINT_HEIGHT).min(area.height);
     let body_h = area.height - footer;
@@ -27,7 +32,7 @@ pub fn shell_areas(area: Rect, panel_visible: bool, screen: Screen) -> ShellArea
     let bottom_h = footer - hint_h;
 
     let rail_w = RAIL_WIDTH.min(area.width);
-    let show_panel = panel_visible && screen != Screen::Help && area.width >= PANEL_MIN_TERM_WIDTH;
+    let show_panel = panel_shown(area.width, panel_visible, screen);
     let panel_w = if show_panel {
         PANEL_WIDTH.min(area.width.saturating_sub(rail_w))
     } else {

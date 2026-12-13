@@ -9,6 +9,7 @@ mod hit;
 mod lyrics_view;
 mod now_playing;
 mod overlays;
+mod panel;
 mod playbar;
 mod rail;
 mod screens;
@@ -25,6 +26,7 @@ pub use self::lyrics_view::word_sweep_active;
 use self::lyrics_view::*;
 use self::now_playing::*;
 use self::overlays::*;
+use self::panel::*;
 use self::playbar::*;
 use self::rail::*;
 use self::screens::*;
@@ -283,7 +285,10 @@ pub fn render(
         }
         Screen::AlbumDetail => render_album_detail(frame, app, &mut scroll.album_detail, main_area),
     }
-    // Task 5: the now-playing panel goes in `shell.panel`; blank until then.
+    if let Some(panel) = shell.panel {
+        let cover_only = *app.nav.top() == Screen::Queue;
+        render_panel(frame, app, images, &mut scroll.hits, panel, cover_only);
+    }
     if app.drawer_open {
         render_drawer(frame, app, &mut scroll.hits, drawer_rect(shell.main));
     }

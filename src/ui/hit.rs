@@ -15,12 +15,8 @@ pub enum Action {
     Prev,
     SeekTo(f32),
     SetVolume(f32),
-    // Wired in Tasks 5-10.
-    #[allow(dead_code)]
     ToggleShuffle,
-    #[allow(dead_code)]
     ToggleRepeat,
-    #[allow(dead_code)]
     ToggleLike,
     #[allow(dead_code)]
     Select {
@@ -32,7 +28,6 @@ pub enum Action {
         list: ListId,
         row: usize,
     },
-    #[allow(dead_code)]
     PlayQueueRow(usize),
     #[allow(dead_code)]
     SortBy(usize),

@@ -16,22 +16,7 @@ pub fn handle(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
         // Shift+L / Shift+V before plain `v`: a terminal that reports Shift+V
         // as lowercase plus a modifier would otherwise never reach it.
         KeyCode::Char(c) if is_shift_char(KeyCode::Char(c), key.modifiers, 'L', 'l') => {
-            if let Some(uri) = playing_uri(ctx) {
-                // A toggle, like the heart on the screen: unlike when already liked.
-                if ctx.app.current_track_liked() == Some(true) {
-                    // Whichever of its ids was saved.
-                    let ids = ctx
-                        .app
-                        .liked_check
-                        .as_ref()
-                        .map_or_else(|| vec![uri], |(ids, _)| ids.clone());
-                    for id in ids {
-                        ctx.svc.unlike_track(ctx.app, id);
-                    }
-                } else {
-                    ctx.svc.like_track(ctx.app, uri);
-                }
-            }
+            toggle_like(ctx);
         }
         KeyCode::Char(c) if is_shift_char(KeyCode::Char(c), key.modifiers, 'V', 'v') => {
             open_track_view(ctx, TrackView::Artist)
@@ -54,6 +39,27 @@ pub fn handle(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Shift+L and the panel's heart: like the playing track, or unlike it when it
+/// is already liked.
+pub fn toggle_like(ctx: &mut KeyCtx<'_>) {
+    let Some(uri) = playing_uri(ctx) else {
+        return;
+    };
+    if ctx.app.current_track_liked() == Some(true) {
+        // Whichever of its ids was saved.
+        let ids = ctx
+            .app
+            .liked_check
+            .as_ref()
+            .map_or_else(|| vec![uri], |(ids, _)| ids.clone());
+        for id in ids {
+            ctx.svc.unlike_track(ctx.app, id);
+        }
+    } else {
+        ctx.svc.like_track(ctx.app, uri);
+    }
 }
 
 fn playing_uri(ctx: &KeyCtx<'_>) -> Option<String> {

@@ -2,7 +2,7 @@
 //! cell under the pointer against the last frame's hit registry, and dispatch.
 
 use super::{KeyCtx, common, go_to_screen, now_playing, sidebar};
-use crate::player::{cycle_repeat, cycle_shuffle, play_context};
+use crate::player::{cycle_repeat, cycle_shuffle, skip_to_queue_row};
 use crate::state::{AppState, Fetch, Screen};
 use crate::ui::Action;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -168,15 +168,7 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
         Action::ToggleLike => now_playing::toggle_like(ctx),
         Action::ToggleShuffle => cycle_shuffle(ctx.app, ctx.spirc),
         Action::ToggleRepeat => cycle_repeat(ctx.app, ctx.spirc),
-        Action::PlayQueueRow(i) => {
-            let track = match &ctx.app.queue.fetch {
-                Fetch::Ready(summary) => summary.queue.get(i).cloned(),
-                _ => None,
-            };
-            if let Some(t) = track {
-                play_context(ctx.app, ctx.spirc, t.uri, None, "Queue".to_string());
-            }
-        }
+        Action::PlayQueueRow(i) => skip_to_queue_row(ctx.spirc, i),
         Action::OpenPlaylist(uri) => {
             let playlist = match &ctx.app.library.playlists {
                 Fetch::Ready(items) => items.iter().find(|p| p.uri == uri).cloned(),

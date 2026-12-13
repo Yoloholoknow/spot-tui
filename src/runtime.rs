@@ -42,6 +42,12 @@ const LYRICS_DEBOUNCE: Duration = Duration::from_millis(250);
 /// is refetched this often while it is on screen.
 const QUEUE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
+/// The queue is on screen on the Queue screen, and as "up next" in the panel
+/// anywhere else the panel shows (it shows no rows on Queue itself).
+fn queue_poll_needed(screen: Screen, panel_shown: bool) -> bool {
+    screen == Screen::Queue || panel_shown
+}
+
 const RECONNECT_INITIAL_BACKOFF: Duration = Duration::from_millis(500);
 const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(10);
 
@@ -749,7 +755,12 @@ impl Runtime {
     }
 
     fn poll_queue(&mut self) {
-        if *self.app.nav.top() != Screen::Queue {
+        let width = crossterm::terminal::size().map_or(0, |(w, _)| w);
+        let screen = *self.app.nav.top();
+        if !queue_poll_needed(
+            screen,
+            ui::panel_shown(width, self.app.panel_visible, screen),
+        ) {
             // Leaving the screen resets the timer, so returning fetches
             // immediately instead of waiting out the old interval.
             self.queue_last_fetched = None;
@@ -867,5 +878,18 @@ mod backoff_tests {
             !done
         });
         assert_eq!(attempts.count(), 5);
+    }
+}
+
+#[cfg(test)]
+mod queue_poll_tests {
+    use super::*;
+
+    #[test]
+    fn queue_polls_on_the_queue_screen_or_when_the_panel_shows() {
+        assert!(queue_poll_needed(Screen::Queue, false));
+        assert!(queue_poll_needed(Screen::Queue, true));
+        assert!(queue_poll_needed(Screen::Search, true));
+        assert!(!queue_poll_needed(Screen::Search, false));
     }
 }

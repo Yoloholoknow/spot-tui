@@ -65,6 +65,7 @@ typed into, except where noted.
 |-----|--------|
 | `a` | Add to a playlist. The picker asks first if the playlist already has the track |
 | `q` | Add to the queue (not on the Queue screen) |
+| `Enter` | On Queue: skip ahead to the selected track (keeps the playlist/album context) |
 | `Shift+L` | Like. On Liked Songs it unlikes instead, and confirms |
 | `v` | Open the track's album. On Album Detail, the album's artist |
 | `Shift+V` | Open the track's artist |

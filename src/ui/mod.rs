@@ -30,6 +30,7 @@ use self::panel::*;
 use self::playbar::*;
 use self::rail::*;
 use self::screens::*;
+pub use self::shell::panel_shown;
 use self::theme::*;
 
 use crate::api::search::TrackResult;

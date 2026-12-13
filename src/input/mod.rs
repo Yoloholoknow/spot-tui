@@ -185,24 +185,30 @@ fn route_key(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
     let consumed = if ctx.app.nav.focus == Focus::Sidebar {
         sidebar::handle(ctx, key)
     } else {
-        match *ctx.app.nav.top() {
-            Screen::Search => search::handle(ctx, key),
-            Screen::NowPlaying => now_playing::handle(ctx, key),
-            Screen::Library => library::home(ctx, key),
-            Screen::LikedSongs => library::liked_songs(ctx, key),
-            Screen::SavedAlbums => library::saved_albums(ctx, key),
-            Screen::FollowedArtists => library::followed_artists(ctx, key),
-            Screen::YourPlaylists => library::your_playlists(ctx, key),
-            Screen::PlaylistDetail => playlist_detail::handle(ctx, key),
-            Screen::Help => browse::help(ctx, key),
-            Screen::Queue => browse::queue(ctx, key),
-            Screen::Devices => browse::devices(ctx, key),
-            Screen::ArtistDetail => browse::artist_detail(ctx, key),
-            Screen::AlbumDetail => browse::album_detail(ctx, key),
-        }
+        screen_key(ctx, key)
     };
     if !consumed {
         common::handle(ctx, key);
+    }
+}
+
+/// The handler of the screen on top of the stack, as if it had focus. The
+/// mouse reuses it so a click does exactly what the matching key does.
+fn screen_key(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
+    match *ctx.app.nav.top() {
+        Screen::Search => search::handle(ctx, key),
+        Screen::NowPlaying => now_playing::handle(ctx, key),
+        Screen::Library => library::home(ctx, key),
+        Screen::LikedSongs => library::liked_songs(ctx, key),
+        Screen::SavedAlbums => library::saved_albums(ctx, key),
+        Screen::FollowedArtists => library::followed_artists(ctx, key),
+        Screen::YourPlaylists => library::your_playlists(ctx, key),
+        Screen::PlaylistDetail => playlist_detail::handle(ctx, key),
+        Screen::Help => browse::help(ctx, key),
+        Screen::Queue => browse::queue(ctx, key),
+        Screen::Devices => browse::devices(ctx, key),
+        Screen::ArtistDetail => browse::artist_detail(ctx, key),
+        Screen::AlbumDetail => browse::album_detail(ctx, key),
     }
 }
 

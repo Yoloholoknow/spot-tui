@@ -126,126 +126,329 @@ pub(super) fn render_playlist_detail(
     }
 }
 
-/// Your Playlists' own renderer: pinned playlists (local-only, since the Web API
-/// exposes no pinning) bubble to the top and get a marker glyph.
+/// The title row and a loading or error body for a table screen whose list
+/// is not ready. Returns whether it drew (the list is not `Ready`).
+fn render_unready<T>(frame: &mut Frame, area: Rect, title: &str, fetch: &Fetch<T>) -> bool {
+    let body = match fetch {
+        Fetch::Ready(_) => return false,
+        _ => table_body(area),
+    };
+    frame.render_widget(
+        Paragraph::new(title.to_string()).style(Style::default().add_modifier(Modifier::BOLD)),
+        Rect {
+            height: area.height.min(1),
+            ..area
+        },
+    );
+    match fetch {
+        Fetch::Failed(e) => render_fetch_error(frame, body, e),
+        _ => render_loading(frame, body),
+    }
+    true
+}
+
+/// Draws a filterable library table: the rows, or an empty state under the
+/// header, and a click on the title row starts the filter (as `/` does).
+fn render_library_table(
+    frame: &mut Frame,
+    view: TableView<'_>,
+    filter: &ListFilter,
+    state: &mut ListState,
+    hits: &mut Hits,
+    area: Rect,
+) {
+    let empty = view.rows.is_empty();
+    render_table(frame, view, state, hits, area);
+    if empty {
+        let msg = if filter.query.is_empty() {
+            "nothing here yet"
+        } else {
+            "no matches"
+        };
+        render_empty_state(frame, table_body(area), msg, None);
+    }
+    hits.add(
+        Rect {
+            height: area.height.min(1),
+            ..area
+        },
+        Action::FilterFocus,
+    );
+}
+
+/// The display row of the playing track among `uris`, if listed. The playing
+/// URI may be a bare id or a full `spotify:track:` URI.
+fn playing_row<'a>(app: &AppState, uris: impl Iterator<Item = &'a str>) -> Option<usize> {
+    let id = |u: &str| u.rsplit(':').next().unwrap_or_default().to_string();
+    let want = id(app.current_track_uri.as_deref()?);
+    uris.into_iter().position(|u| id(u) == want)
+}
+
+fn artist_title(t: &TrackResult) -> String {
+    format!("{} \u{2014} {}", t.artist, t.title)
+}
+
+/// Track tables (Liked Songs, Queue): position, track, album. The model has no
+/// duration or date added, so the mock's Added and Time columns are absent.
+const TRACK_COLUMNS: [Column; 3] = [
+    Column {
+        title: "#",
+        width: ColWidth::Fixed(4),
+        sortable: false,
+    },
+    Column {
+        title: "Artist \u{2014} Title",
+        width: ColWidth::Fill(3),
+        sortable: true,
+    },
+    Column {
+        title: "Album",
+        width: ColWidth::Fill(2),
+        sortable: false,
+    },
+];
+
+/// The queue cannot be sorted, so no header there registers `SortBy`.
+const QUEUE_COLUMNS: [Column; 3] = [
+    Column {
+        sortable: false,
+        ..TRACK_COLUMNS[0]
+    },
+    Column {
+        sortable: false,
+        ..TRACK_COLUMNS[1]
+    },
+    Column {
+        sortable: false,
+        ..TRACK_COLUMNS[2]
+    },
+];
+
+pub(super) fn render_liked_songs(
+    frame: &mut Frame,
+    app: &AppState,
+    state: &mut ListState,
+    hits: &mut Hits,
+    area: Rect,
+) {
+    let filter = &app.library.liked_songs_filter;
+    let title = filter_header("Liked Songs", filter);
+    if render_unready(frame, area, &title, &app.library.liked_songs) {
+        return;
+    }
+    let display = app.liked_display();
+    let rows: Vec<Vec<String>> = display
+        .iter()
+        .enumerate()
+        .map(|(i, (_, t))| vec![(i + 1).to_string(), artist_title(t), t.album.clone()])
+        .collect();
+    let view = TableView {
+        title: &title,
+        list: ListId::Liked,
+        columns: &TRACK_COLUMNS,
+        rows: &rows,
+        selected: app.library.liked_songs_selected,
+        playing: playing_row(app, display.iter().map(|(_, t)| t.uri.as_str())),
+        pinned: &[],
+    };
+    render_library_table(frame, view, filter, state, hits, area);
+}
+
+/// No year or track count in the model, so just title and artist.
+pub(super) fn render_saved_albums(
+    frame: &mut Frame,
+    app: &AppState,
+    state: &mut ListState,
+    hits: &mut Hits,
+    area: Rect,
+) {
+    const COLUMNS: [Column; 2] = [
+        Column {
+            title: "Title",
+            width: ColWidth::Fill(3),
+            sortable: true,
+        },
+        Column {
+            title: "Artist",
+            width: ColWidth::Fill(2),
+            sortable: false,
+        },
+    ];
+    let filter = &app.library.saved_albums_filter;
+    let title = filter_header("Saved Albums", filter);
+    if render_unready(frame, area, &title, &app.library.saved_albums) {
+        return;
+    }
+    let rows: Vec<Vec<String>> = app
+        .saved_albums_display()
+        .iter()
+        .map(|(_, a)| vec![a.name.clone(), a.artist.clone()])
+        .collect();
+    let view = TableView {
+        title: &title,
+        list: ListId::Albums,
+        columns: &COLUMNS,
+        rows: &rows,
+        selected: app.library.saved_albums_selected,
+        playing: None,
+        pinned: &[],
+    };
+    render_library_table(frame, view, filter, state, hits, area);
+}
+
+/// One column of two-row entries. The model has no genres or follower counts,
+/// so the second row is a dim "Artist" caption, as Spotify shows.
+pub(super) fn render_followed_artists(
+    frame: &mut Frame,
+    app: &AppState,
+    state: &mut ListState,
+    hits: &mut Hits,
+    area: Rect,
+) {
+    const COLUMNS: [Column; 1] = [Column {
+        title: "Name",
+        width: ColWidth::Fill(1),
+        sortable: true,
+    }];
+    let filter = &app.library.followed_artists_filter;
+    let title = filter_header("Followed Artists", filter);
+    if render_unready(frame, area, &title, &app.library.followed_artists) {
+        return;
+    }
+    let rows: Vec<Vec<String>> = app
+        .followed_artists_display()
+        .iter()
+        .map(|(_, a)| vec![format!("{}\nArtist", a.name)])
+        .collect();
+    let view = TableView {
+        title: &title,
+        list: ListId::Artists,
+        columns: &COLUMNS,
+        rows: &rows,
+        selected: app.library.followed_artists_selected,
+        playing: None,
+        pinned: &[],
+    };
+    render_library_table(frame, view, filter, state, hits, area);
+}
+
+/// Pinned playlists (local-only, since the Web API exposes no pinning) come
+/// first and carry the gutter's pin marker.
 pub(super) fn render_your_playlists(
     frame: &mut Frame,
     app: &AppState,
-    list_state: &mut ListState,
+    state: &mut ListState,
+    hits: &mut Hits,
     area: Rect,
 ) {
-    let label =
-        |p: &crate::api::library::PlaylistSummary| format!("{} ({} tracks)", p.name, p.track_count);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(area);
-    frame.render_widget(
-        Paragraph::new(filter_header(
-            "Your Playlists",
-            &app.library.playlists_filter,
-        ))
-        .style(Style::default().add_modifier(Modifier::BOLD)),
-        chunks[0],
-    );
-    match &app.library.playlists {
-        Fetch::NotStarted | Fetch::Loading => {
-            render_loading(frame, chunks[1]);
-        }
-        Fetch::Failed(e) => {
-            render_fetch_error(frame, chunks[1], e);
-        }
-        Fetch::Ready(items) => {
-            let display = pinned_first(
-                filtered_sorted(items, &app.library.playlists_filter, &label),
-                &app.pinned_playlists,
-                |p| p.uri.as_str(),
-            );
-            let pin_label = |p: &crate::api::library::PlaylistSummary| {
-                let marker = if app.pinned_playlists.contains(&p.uri) {
-                    "* "
-                } else {
-                    "  "
-                };
-                format!("{marker}{}", label(p))
-            };
-            render_display_list(
-                frame,
-                chunks[1],
-                &display,
-                app.library.playlists_selected,
-                &pin_label,
-                app.library.playlists_filter.query.is_empty(),
-                list_state,
-            );
-        }
+    const COLUMNS: [Column; 2] = [
+        Column {
+            title: "Name",
+            width: ColWidth::Fill(1),
+            sortable: true,
+        },
+        Column {
+            title: "Tracks",
+            width: ColWidth::Fixed(6),
+            sortable: false,
+        },
+    ];
+    let filter = &app.library.playlists_filter;
+    let title = filter_header("Your Playlists", filter);
+    if render_unready(frame, area, &title, &app.library.playlists) {
+        return;
     }
+    let display = app.playlists_display();
+    let rows: Vec<Vec<String>> = display
+        .iter()
+        .map(|(_, p)| vec![p.name.clone(), p.track_count.to_string()])
+        .collect();
+    let pinned: Vec<usize> = display
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, p))| app.pinned_playlists.contains(&p.uri))
+        .map(|(i, _)| i)
+        .collect();
+    let view = TableView {
+        title: &title,
+        list: ListId::Playlists,
+        columns: &COLUMNS,
+        rows: &rows,
+        selected: app.library.playlists_selected,
+        playing: None,
+        pinned: &pinned,
+    };
+    render_library_table(frame, view, filter, state, hits, area);
 }
 
-/// The Connect queue: a "currently playing" caption above the list of what is
-/// up next. A pure view: the Web API has no remove or reorder endpoint for the
-/// queue (see `api::queue`).
+/// The Connect queue: a "now playing" line above the table of what is up
+/// next. A pure view: the Web API has no remove or reorder endpoint for the
+/// queue (see `api::queue`), and no sort or filter either.
 pub(super) fn render_queue(
     frame: &mut Frame,
     app: &AppState,
-    list_state: &mut ListState,
+    state: &mut ListState,
+    hits: &mut Hits,
     area: Rect,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
         .split(area);
     frame.render_widget(
         Paragraph::new(screen_header_line("Queue", Some("auto-refreshing"))),
         chunks[0],
     );
-    match &app.queue.fetch {
-        // Full-height body, not squeezed into a 1-row caption slot --
-        // `render_fetch_error`'s bordered box needs real rows to draw a
-        // border in, which it never had before this fix.
-        Fetch::NotStarted | Fetch::Loading => {
-            render_loading(frame, chunks[1]);
-        }
+    let summary = match &app.queue.fetch {
+        Fetch::Ready(summary) => summary,
         Fetch::Failed(e) => {
-            render_fetch_error(frame, chunks[1], e);
+            render_fetch_error(frame, chunks[1].union(chunks[2]), e);
+            return;
         }
-        Fetch::Ready(summary) => {
-            let body = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Min(1)])
-                .split(chunks[1]);
-            let now_playing = Line::from(vec![
-                Span::styled("now playing  ", Style::default().fg(DIM)),
-                Span::raw(match &summary.currently_playing {
-                    Some(t) => with_recommendation_marker(
-                        format!("{} \u{2014} {}", t.artist, t.title),
-                        recommended(app, &t.uri),
-                    ),
-                    None => "(nothing)".to_string(),
-                }),
-            ]);
-            frame.render_widget(Paragraph::new(now_playing), body[0]);
-            if summary.queue.is_empty() {
-                render_empty_state(frame, body[1], "queue is empty", None);
-                return;
-            }
-            let label = |t: &TrackResult| {
-                with_recommendation_marker(
-                    format!("{} \u{2014} {}", t.artist, t.title),
-                    recommended(app, &t.uri),
-                )
-            };
-            let display: Vec<(usize, &TrackResult)> = summary.queue.iter().enumerate().collect();
-            render_display_list(
-                frame,
-                body[1],
-                &display,
-                app.queue.selected,
-                &label,
-                true,
-                list_state,
-            );
+        Fetch::NotStarted | Fetch::Loading => {
+            render_loading(frame, chunks[1].union(chunks[2]));
+            return;
         }
+    };
+    let now_playing = Line::from(vec![
+        Span::styled("now playing  ", Style::default().fg(DIM)),
+        Span::styled(
+            match &summary.currently_playing {
+                Some(t) => with_recommendation_marker(artist_title(t), recommended(app, &t.uri)),
+                None => "(nothing)".to_string(),
+            },
+            Style::default().fg(ACCENT),
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(now_playing), chunks[1]);
+    let rows: Vec<Vec<String>> = summary
+        .queue
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            vec![
+                (i + 1).to_string(),
+                with_recommendation_marker(artist_title(t), recommended(app, &t.uri)),
+                t.album.clone(),
+            ]
+        })
+        .collect();
+    let view = TableView {
+        title: "Next up",
+        list: ListId::Queue,
+        columns: &QUEUE_COLUMNS,
+        rows: &rows,
+        selected: app.queue.selected,
+        playing: None,
+        pinned: &[],
+    };
+    render_table(frame, view, state, hits, chunks[2]);
+    if rows.is_empty() {
+        render_empty_state(frame, table_body(chunks[2]), "queue is empty", None);
     }
 }
 
@@ -427,61 +630,6 @@ pub(super) fn render_album_detail(
         "no tracks on this album",
         None,
     );
-}
-
-/// What one filterable list screen shows.
-pub(super) struct ListView<'a, T> {
-    pub title: &'a str,
-    pub fetch: &'a Fetch<Vec<T>>,
-    pub filter: &'a ListFilter,
-    pub selected: usize,
-}
-
-/// Renders one of the uniform fetched-list screens (Liked Songs, Saved Albums,
-/// Followed Artists). Your Playlists and Playlist Detail have their own renderers
-/// because of pinning.
-pub(super) fn render_list_screen<T>(
-    frame: &mut Frame,
-    area: Rect,
-    view: ListView<'_, T>,
-    list_state: &mut ListState,
-    label: impl Fn(&T) -> String,
-) {
-    let ListView {
-        title,
-        fetch,
-        filter,
-        selected,
-    } = view;
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(area);
-    frame.render_widget(
-        Paragraph::new(filter_header(title, filter))
-            .style(Style::default().add_modifier(Modifier::BOLD)),
-        chunks[0],
-    );
-    match fetch {
-        Fetch::NotStarted | Fetch::Loading => {
-            render_loading(frame, chunks[1]);
-        }
-        Fetch::Failed(e) => {
-            render_fetch_error(frame, chunks[1], e);
-        }
-        Fetch::Ready(items) => {
-            let display = filtered_sorted(items, filter, &label);
-            render_display_list(
-                frame,
-                chunks[1],
-                &display,
-                selected,
-                &label,
-                filter.query.is_empty(),
-                list_state,
-            );
-        }
-    }
 }
 
 /// Renders `query` with a block cursor at char index `cursor`: the app's one

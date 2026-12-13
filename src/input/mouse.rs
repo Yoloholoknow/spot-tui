@@ -1,11 +1,11 @@
 //! Mouse handling: classify raw crossterm events into gestures, resolve the
 //! cell under the pointer against the last frame's hit registry, and dispatch.
 
-use super::{KeyCtx, common, go_to_screen, now_playing, sidebar};
+use super::{KeyCtx, common, go_to_screen, now_playing, screen_key, sidebar};
 use crate::player::{cycle_repeat, cycle_shuffle, seek_target_ms, skip_to_queue_row};
-use crate::state::{AppState, Fetch, LyricsState, Screen};
-use crate::ui::Action;
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crate::state::{AppState, Fetch, Focus, ListFilter, LyricsState, Screen};
+use crate::ui::{Action, ListId};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
 
 /// Two left clicks on the same cell within this window are a double click.
@@ -160,6 +160,20 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
         ctx.app.status = None;
     }
     match action {
+        // The wheel over a table moves its cursor, as Up/Down do.
+        Action::Select { list, .. } | Action::Activate { list, .. }
+            if matches!(gesture, Gesture::ScrollUp | Gesture::ScrollDown) =>
+        {
+            if table_len(ctx.app, list).is_some() {
+                ctx.app.nav.focus = Focus::Main;
+                let code = if gesture == Gesture::ScrollUp {
+                    KeyCode::Up
+                } else {
+                    KeyCode::Down
+                };
+                screen_key(ctx, KeyEvent::from(code));
+            }
+        }
         Action::SetVolume(f) if press || drag => {
             let volume = (f64::from(f.clamp(0.0, 1.0)) * f64::from(u16::MAX)).round() as u16;
             let _ = ctx.spirc.set_volume(volume);
@@ -193,6 +207,34 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
                 let _ = ctx.spirc.set_position_ms(target);
             }
         }
+        // A click selects a row; a double click (whose first click already
+        // selected it) activates it. The gutter activates on one click.
+        Action::Select { list, row } => {
+            if gesture == Gesture::Double {
+                activate_row(ctx, list, row);
+            } else {
+                select_row(ctx.app, list, row);
+            }
+        }
+        Action::Activate { list, row } if gesture == Gesture::Click => {
+            activate_row(ctx, list, row);
+        }
+        // The table's sort is the `o` toggle, whichever header was clicked.
+        Action::SortBy(_) => {
+            if let Some(list) = filter_list(ctx.app) {
+                ctx.app.nav.focus = Focus::Main;
+                end_filter_edit(ctx.app, list);
+                screen_key(ctx, KeyEvent::from(KeyCode::Char('o')));
+            }
+        }
+        Action::FilterFocus => {
+            if let Some(list) = filter_list(ctx.app) {
+                ctx.app.nav.focus = Focus::Main;
+                if !filter_mut(ctx.app, list).is_some_and(|f| f.editing) {
+                    screen_key(ctx, KeyEvent::from(KeyCode::Char('/')));
+                }
+            }
+        }
         Action::OpenPlaylist(uri) => {
             let playlist = match &ctx.app.library.playlists {
                 Fetch::Ready(items) => items.iter().find(|p| p.uri == uri).cloned(),
@@ -203,6 +245,110 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
             }
         }
         _ => {}
+    }
+}
+
+/// The screen a table list is drawn on (only table screens so far).
+fn list_screen(list: ListId) -> Option<Screen> {
+    Some(match list {
+        ListId::Liked => Screen::LikedSongs,
+        ListId::Albums => Screen::SavedAlbums,
+        ListId::Artists => Screen::FollowedArtists,
+        ListId::Playlists => Screen::YourPlaylists,
+        ListId::Queue => Screen::Queue,
+        _ => return None,
+    })
+}
+
+/// How many rows `list` shows, but only while it is the screen on top and its
+/// fetch is `Ready`. Hits come from the last frame, so a list that has since
+/// started reloading or failed must swallow clicks rather than act on them.
+fn table_len(app: &AppState, list: ListId) -> Option<usize> {
+    if list_screen(list)? != *app.nav.top() {
+        return None;
+    }
+    fn ready<T>(f: &Fetch<T>) -> Option<()> {
+        matches!(f, Fetch::Ready(_)).then_some(())
+    }
+    let lib = &app.library;
+    Some(match list {
+        ListId::Liked => ready(&lib.liked_songs).map(|()| app.liked_display().len())?,
+        ListId::Albums => ready(&lib.saved_albums).map(|()| app.saved_albums_display().len())?,
+        ListId::Artists => {
+            ready(&lib.followed_artists).map(|()| app.followed_artists_display().len())?
+        }
+        ListId::Playlists => ready(&lib.playlists).map(|()| app.playlists_display().len())?,
+        ListId::Queue => match &app.queue.fetch {
+            Fetch::Ready(s) => s.queue.len(),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+fn selected_mut(app: &mut AppState, list: ListId) -> Option<&mut usize> {
+    let lib = &mut app.library;
+    Some(match list {
+        ListId::Liked => &mut lib.liked_songs_selected,
+        ListId::Albums => &mut lib.saved_albums_selected,
+        ListId::Artists => &mut lib.followed_artists_selected,
+        ListId::Playlists => &mut lib.playlists_selected,
+        ListId::Queue => &mut app.queue.selected,
+        _ => return None,
+    })
+}
+
+fn filter_mut(app: &mut AppState, list: ListId) -> Option<&mut ListFilter> {
+    let lib = &mut app.library;
+    Some(match list {
+        ListId::Liked => &mut lib.liked_songs_filter,
+        ListId::Albums => &mut lib.saved_albums_filter,
+        ListId::Artists => &mut lib.followed_artists_filter,
+        ListId::Playlists => &mut lib.playlists_filter,
+        _ => return None,
+    })
+}
+
+/// The filterable list on screen, if it is ready: what a header (`SortBy`) or
+/// title (`FilterFocus`) click acts on.
+fn filter_list(app: &AppState) -> Option<ListId> {
+    let list = match *app.nav.top() {
+        Screen::LikedSongs => ListId::Liked,
+        Screen::SavedAlbums => ListId::Albums,
+        Screen::FollowedArtists => ListId::Artists,
+        Screen::YourPlaylists => ListId::Playlists,
+        _ => return None,
+    };
+    table_len(app, list).map(|_| list)
+}
+
+/// A filter being typed keeps its query and stops editing, as Enter does, so
+/// the key that follows acts on the list instead of being typed.
+fn end_filter_edit(app: &mut AppState, list: ListId) {
+    if let Some(filter) = filter_mut(app, list) {
+        filter.editing = false;
+    }
+}
+
+/// Moves `list`'s cursor to `row` and focuses the main pane, if the list is on
+/// screen, ready, and has that row. Returns whether it did.
+fn select_row(app: &mut AppState, list: ListId, row: usize) -> bool {
+    if !table_len(app, list).is_some_and(|len| row < len) {
+        return false;
+    }
+    let Some(selected) = selected_mut(app, list) else {
+        return false;
+    };
+    *selected = row;
+    app.nav.focus = Focus::Main;
+    true
+}
+
+/// Selects `row`, then presses Enter on it through the screen's own handler.
+fn activate_row(ctx: &mut KeyCtx<'_>, list: ListId, row: usize) {
+    if select_row(ctx.app, list, row) {
+        end_filter_edit(ctx.app, list);
+        screen_key(ctx, KeyEvent::from(KeyCode::Enter));
     }
 }
 
@@ -333,6 +479,64 @@ mod tests {
         assert_eq!(line_seek_target(&app, 3), None, "no such line");
         app.lyrics = LyricsState::Plain("x".into());
         assert_eq!(line_seek_target(&app, 0), None, "unsynced");
+    }
+
+    fn track(n: usize) -> crate::api::search::TrackResult {
+        crate::api::search::TrackResult {
+            uri: format!("spotify:track:{n}"),
+            title: format!("t{n}"),
+            artist: "a".into(),
+            album: "b".into(),
+            artist_uri: String::new(),
+            album_uri: String::new(),
+        }
+    }
+
+    #[test]
+    fn clicks_on_a_loading_or_failed_list_do_nothing() {
+        let mut app = app();
+        app.nav.goto(Screen::LikedSongs);
+        app.nav.focus = crate::state::Focus::Sidebar;
+        app.library.liked_songs_selected = 0;
+        for fetch in [
+            Fetch::Loading,
+            Fetch::Failed("boom".into()),
+            Fetch::NotStarted,
+        ] {
+            app.library.liked_songs = fetch;
+            assert!(!select_row(&mut app, ListId::Liked, 1));
+            assert_eq!(app.library.liked_songs_selected, 0);
+            assert_eq!(app.nav.focus, crate::state::Focus::Sidebar);
+            assert_eq!(filter_list(&app), None, "no sort/filter while not ready");
+        }
+        app.library.liked_songs = Fetch::Ready(vec![track(0), track(1)]);
+        assert!(!select_row(&mut app, ListId::Liked, 2), "row out of range");
+        assert!(select_row(&mut app, ListId::Liked, 1));
+        assert_eq!(app.library.liked_songs_selected, 1);
+        assert_eq!(app.nav.focus, crate::state::Focus::Main);
+        assert_eq!(filter_list(&app), Some(ListId::Liked));
+    }
+
+    #[test]
+    fn a_row_of_a_list_not_on_screen_is_ignored() {
+        let mut app = app();
+        app.library.liked_songs = Fetch::Ready(vec![track(0), track(1)]);
+        app.nav.goto(Screen::Queue);
+        assert!(!select_row(&mut app, ListId::Liked, 1));
+        assert_eq!(app.library.liked_songs_selected, 0);
+    }
+
+    #[test]
+    fn the_queue_selects_but_never_sorts_or_filters() {
+        let mut app = app();
+        app.nav.goto(Screen::Queue);
+        app.queue.fetch = Fetch::Ready(crate::api::queue::QueueSummary {
+            currently_playing: None,
+            queue: vec![track(0), track(1), track(2)],
+        });
+        assert!(select_row(&mut app, ListId::Queue, 2));
+        assert_eq!(app.queue.selected, 2);
+        assert_eq!(filter_list(&app), None);
     }
 
     #[test]

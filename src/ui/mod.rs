@@ -15,6 +15,7 @@ mod playbar;
 mod rail;
 mod screens;
 mod shell;
+mod table;
 mod theme;
 
 use self::art::*;
@@ -22,7 +23,7 @@ pub use self::big_lyrics::BigLyrics;
 use self::big_lyrics::render_big_lyrics;
 use self::bottom::*;
 use self::help::*;
-pub use self::hit::{Action, Hits};
+pub use self::hit::{Action, Hits, ListId};
 pub use self::lyrics_view::word_sweep_active;
 use self::lyrics_view::*;
 use self::now_playing::*;
@@ -32,6 +33,7 @@ use self::playbar::*;
 use self::rail::*;
 use self::screens::*;
 pub use self::shell::panel_shown;
+use self::table::*;
 use self::theme::*;
 
 use crate::api::search::TrackResult;
@@ -223,52 +225,39 @@ pub fn render(
         Screen::Search => render_search(frame, app, &mut scroll.search, main_area),
         Screen::NowPlaying => render_stage(frame, app, images, &mut scroll.hits, main_area),
         Screen::Library => render_library_home(frame, app, main_area),
-        Screen::LikedSongs => render_list_screen(
+        Screen::LikedSongs => render_liked_songs(
             frame,
-            main_area,
-            ListView {
-                title: "Liked Songs",
-                fetch: &app.library.liked_songs,
-                filter: &app.library.liked_songs_filter,
-                selected: app.library.liked_songs_selected,
-            },
+            app,
             &mut scroll.liked_songs,
-            |t: &TrackResult| format!("{} \u{2014} {}", t.artist, t.title),
-        ),
-        Screen::SavedAlbums => render_list_screen(
-            frame,
+            &mut scroll.hits,
             main_area,
-            ListView {
-                title: "Saved Albums",
-                fetch: &app.library.saved_albums,
-                filter: &app.library.saved_albums_filter,
-                selected: app.library.saved_albums_selected,
-            },
+        ),
+        Screen::SavedAlbums => render_saved_albums(
+            frame,
+            app,
             &mut scroll.saved_albums,
-            |a: &crate::api::library::SavedAlbumSummary| {
-                format!("{} \u{2014} {}", a.name, a.artist)
-            },
-        ),
-        Screen::FollowedArtists => render_list_screen(
-            frame,
+            &mut scroll.hits,
             main_area,
-            ListView {
-                title: "Followed Artists",
-                fetch: &app.library.followed_artists,
-                filter: &app.library.followed_artists_filter,
-                selected: app.library.followed_artists_selected,
-            },
-            &mut scroll.followed_artists,
-            |a: &crate::api::library::FollowedArtist| a.name.clone(),
         ),
-        Screen::YourPlaylists => {
-            render_your_playlists(frame, app, &mut scroll.playlists, main_area)
-        }
+        Screen::FollowedArtists => render_followed_artists(
+            frame,
+            app,
+            &mut scroll.followed_artists,
+            &mut scroll.hits,
+            main_area,
+        ),
+        Screen::YourPlaylists => render_your_playlists(
+            frame,
+            app,
+            &mut scroll.playlists,
+            &mut scroll.hits,
+            main_area,
+        ),
         Screen::PlaylistDetail => {
             render_playlist_detail(frame, app, &mut scroll.playlist_detail, main_area)
         }
         Screen::Help => render_help(frame, main_area, &mut scroll.help),
-        Screen::Queue => render_queue(frame, app, &mut scroll.queue, main_area),
+        Screen::Queue => render_queue(frame, app, &mut scroll.queue, &mut scroll.hits, main_area),
         Screen::Devices => render_devices(frame, app, &mut scroll.devices, main_area),
         Screen::ArtistDetail => {
             render_artist_detail(frame, app, &mut scroll.artist_detail, main_area)
@@ -385,6 +374,144 @@ mod shell_render_tests {
         // Rail column, and the transport row (second from the bottom).
         assert!(matches!(hits.at(1, 4), Some(Action::Goto(_))));
         assert_eq!(hits.at(2, 38), Some(&Action::Prev));
+    }
+
+    fn any_hit(hits: &Hits, w: u16, h: u16, pred: impl Fn(&Action) -> bool) -> bool {
+        (0..h).any(|y| (0..w).any(|x| hits.at(x, y).is_some_and(&pred)))
+    }
+
+    fn track(n: usize) -> TrackResult {
+        TrackResult {
+            uri: format!("spotify:track:{n}"),
+            title: format!("\u{65e5}\u{672c}\u{8a9e} title {n}"),
+            artist: format!("artist {n}"),
+            album: format!("album {n}"),
+            artist_uri: String::new(),
+            album_uri: String::new(),
+        }
+    }
+
+    /// An app on `screen` with that screen's list `Ready` with three rows.
+    fn ready_app(screen: Screen) -> (AppState, ListId) {
+        use crate::api::library::{FollowedArtist, PlaylistSummary, SavedAlbumSummary};
+        let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+        app.nav.goto(screen);
+        let list = match screen {
+            Screen::LikedSongs => {
+                app.library.liked_songs = Fetch::Ready((0..3).map(track).collect());
+                ListId::Liked
+            }
+            Screen::SavedAlbums => {
+                app.library.saved_albums = Fetch::Ready(
+                    (0..3)
+                        .map(|n| SavedAlbumSummary {
+                            uri: format!("spotify:album:{n}"),
+                            name: format!("album {n}"),
+                            artist: "x".into(),
+                        })
+                        .collect(),
+                );
+                ListId::Albums
+            }
+            Screen::FollowedArtists => {
+                app.library.followed_artists = Fetch::Ready(
+                    (0..3)
+                        .map(|n| FollowedArtist {
+                            uri: format!("spotify:artist:{n}"),
+                            name: format!("artist {n}"),
+                        })
+                        .collect(),
+                );
+                ListId::Artists
+            }
+            Screen::YourPlaylists => {
+                app.library.playlists = Fetch::Ready(
+                    (0..3)
+                        .map(|n| PlaylistSummary {
+                            uri: format!("spotify:playlist:{n}"),
+                            name: format!("list {n}"),
+                            track_count: 10,
+                        })
+                        .collect(),
+                );
+                ListId::Playlists
+            }
+            Screen::Queue => {
+                app.queue.fetch = Fetch::Ready(crate::api::queue::QueueSummary {
+                    currently_playing: Some(track(9)),
+                    queue: (0..3).map(track).collect(),
+                });
+                ListId::Queue
+            }
+            _ => unreachable!(),
+        };
+        (app, list)
+    }
+
+    const TABLE_SCREENS: [Screen; 5] = [
+        Screen::LikedSongs,
+        Screen::SavedAlbums,
+        Screen::FollowedArtists,
+        Screen::YourPlaylists,
+        Screen::Queue,
+    ];
+
+    #[test]
+    fn table_screens_register_row_header_and_title_targets() {
+        for screen in TABLE_SCREENS {
+            // 160 columns shows the panel; 80 hides it.
+            for (w, h) in [(160, 40), (80, 24)] {
+                let (app, list) = ready_app(screen);
+                let hits = frame_hits(w, h, &app);
+                for row in 0..3 {
+                    assert!(
+                        any_hit(&hits, w, h, |a| *a == Action::Select { list, row }),
+                        "{screen:?} {w}x{h} select {row}"
+                    );
+                    assert!(
+                        any_hit(&hits, w, h, |a| *a == Action::Activate { list, row }),
+                        "{screen:?} {w}x{h} activate {row}"
+                    );
+                }
+                let filterable = screen != Screen::Queue;
+                assert_eq!(
+                    any_hit(&hits, w, h, |a| matches!(a, Action::SortBy(_))),
+                    filterable,
+                    "{screen:?} sort"
+                );
+                assert_eq!(
+                    any_hit(&hits, w, h, |a| *a == Action::FilterFocus),
+                    filterable,
+                    "{screen:?} filter"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn table_screens_register_no_rows_while_loading() {
+        for screen in TABLE_SCREENS {
+            let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+            app.nav.goto(screen);
+            let hits = frame_hits(160, 40, &app);
+            assert!(!any_hit(&hits, 160, 40, |a| matches!(
+                a,
+                Action::Select { .. }
+                    | Action::Activate { .. }
+                    | Action::SortBy(_)
+                    | Action::FilterFocus
+            )));
+        }
+    }
+
+    #[test]
+    fn ready_table_screens_render_at_tiny_sizes_without_panicking() {
+        for screen in TABLE_SCREENS {
+            let (app, _) = ready_app(screen);
+            for (w, h) in [(1, 1), (6, 3), (40, 10)] {
+                frame_hits(w, h, &app);
+            }
+        }
     }
 
     #[test]

@@ -20,20 +20,16 @@ pub enum Action {
     ToggleShuffle,
     ToggleRepeat,
     ToggleLike,
-    #[allow(dead_code)]
     Select {
         list: ListId,
         row: usize,
     },
-    #[allow(dead_code)]
     Activate {
         list: ListId,
         row: usize,
     },
     PlayQueueRow(usize),
-    #[allow(dead_code)]
     SortBy(usize),
-    #[allow(dead_code)]
     FilterFocus,
     OpenPlaylist(String),
     #[allow(dead_code)]

@@ -4,8 +4,8 @@ use ratatui::layout::Rect;
 
 use crate::state::Screen;
 
-pub const RAIL_WIDTH: u16 = 6;
-pub const PANEL_WIDTH: u16 = 34;
+pub const RAIL_WIDTH: u16 = 10;
+pub const PANEL_WIDTH: u16 = 46;
 pub const PANEL_MIN_TERM_WIDTH: u16 = 110;
 pub const BOTTOM_HEIGHT: u16 = 2;
 pub const HINT_HEIGHT: u16 = 1;
@@ -78,9 +78,9 @@ mod tests {
     fn panel_shows_at_110_columns() {
         let a = areas(110, 40, true, Screen::NowPlaying);
         let p = a.panel.expect("panel");
-        assert_eq!(p.width, 34);
-        assert_eq!(a.rail.width, 6);
-        assert_eq!(a.main.width, 110 - 6 - 34);
+        assert_eq!(p.width, 46);
+        assert_eq!(a.rail.width, 10);
+        assert_eq!(a.main.width, 110 - 10 - 46);
         assert_eq!(a.bottom.height, 2);
         assert_eq!(a.hint.height, 1);
         assert_eq!(a.main.height, 37);
@@ -91,7 +91,7 @@ mod tests {
     fn panel_hidden_at_109_columns() {
         let a = areas(109, 40, true, Screen::NowPlaying);
         assert!(a.panel.is_none());
-        assert_eq!(a.main.width, 109 - 6);
+        assert_eq!(a.main.width, 109 - 10);
     }
 
     #[test]

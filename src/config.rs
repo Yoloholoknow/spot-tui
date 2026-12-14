@@ -99,7 +99,7 @@ impl Default for Config {
             romanize_lyrics: false,
             media_controls: true,
             big_lyrics: true,
-            lyrics_scale_compact: 1.3,
+            lyrics_scale_compact: 2.0,
             lyrics_scale_fullscreen: None,
             lyrics_font: None,
             word_sync_lead_ms: 120,

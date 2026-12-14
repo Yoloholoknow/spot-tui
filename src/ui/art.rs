@@ -1,12 +1,5 @@
 use super::*;
 
-pub(super) const ART_MIN_WIDTH: u16 = 14;
-pub(super) const ART_MAX_WIDTH: u16 = 26;
-/// The compact hero's gauge sits beside the art in a much wider text column.
-/// Unconstrained it would stretch across mostly empty space, so it is capped at a
-/// fixed width.
-pub(super) const COMPACT_GAUGE_MAX_WIDTH: u16 = 44;
-
 /// The real per-cell pixel size, for sizing the art card to a pixel square. Reads
 /// `Picker::font_size()`, which `terminal::detect_graphics_picker` corrects once
 /// at startup. Reading it from one place keeps this layout math and
@@ -40,9 +33,9 @@ pub(super) fn square_height_cells(width_cells: u16, cell_size: (u16, u16)) -> u1
     inner_height + ART_BORDER_CELLS
 }
 
-/// The inverse of `square_height_cells`, for the one call site that
-/// picks a height first and needs the matching square width (the
-/// narrow-terminal fullscreen fallback). Same border-aware math, mirrored.
+/// The inverse of `square_height_cells`, for a call site that picks a height
+/// first and needs the matching square width (the panel's cover). Same
+/// border-aware math, mirrored.
 pub(super) fn square_width_cells(height_cells: u16, cell_size: (u16, u16)) -> u16 {
     let (cell_w, cell_h) = cell_size;
     if cell_w == 0 {
@@ -142,13 +135,11 @@ pub(super) fn hash_bytes(s: &str) -> u32 {
     h
 }
 
-/// A deterministic placeholder for album art, used when no graphics protocol
-/// is available. `Color::Indexed`, not `Rgb`, like `ACCENT`:
-/// renders correctly on plain 256-color terminals, not just truecolor
-/// ones. Kept to the middle of the 6-step color cube's range (1..=4 per
-/// channel, out of 0..=5) so it reads as "colorful art," not a
-/// near-black or near-white cube corner that would wash out the
-/// monogram text sitting on top of it.
+/// The colour of the placeholder's monogram, used when no cover image is
+/// shown. `Color::Indexed`, not `Rgb`, like `ACCENT`: renders correctly on
+/// plain 256-color terminals, not just truecolor ones. Kept to the middle of
+/// the 6-step color cube's range (1..=4 per channel, out of 0..=5) so the
+/// letters stay readable on both dark and light terminal backgrounds.
 pub(super) fn art_color(artist: &str, album: &str) -> Color {
     let h = hash_bytes(&format!("{artist}{album}"));
     let r = 1 + (h % 4) as u16;
@@ -171,50 +162,6 @@ pub(super) fn monogram(artist: &str, album: &str) -> String {
 /// as a distinct thumbnail card sitting on the pane background, closer
 /// to the reference's crisp album-art card, instead of the color block
 /// blending into whatever's behind it with no edge at all.
-/// A fixed-width strip horizontally centered within a wider one. Applied
-/// to two rows of the *same* parent column (the art card's row and the
-/// progress gauge's row), it returns byte-identical x/width for both --
-/// the actual fix for the gauge stretching to the full column while the
-/// art card above it stayed narrow: they were computing their own
-/// centering independently before, which is how the two drifted apart.
-pub(super) fn capsule_row(area: Rect, width: u16) -> Rect {
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(width),
-            Constraint::Min(0),
-        ])
-        .split(area)[1]
-}
-
-#[cfg(test)]
-mod capsule_row_tests {
-    use super::*;
-
-    #[test]
-    fn the_gauge_capsule_lands_on_the_same_columns_as_the_art_card() {
-        let column = Rect::new(3, 0, 100, 40);
-        let art = capsule_row(
-            Rect {
-                y: 2,
-                height: 20,
-                ..column
-            },
-            44,
-        );
-        let gauge = capsule_row(
-            Rect {
-                y: 26,
-                height: 1,
-                ..column
-            },
-            44,
-        );
-        assert_eq!((art.x, art.width), (gauge.x, gauge.width));
-    }
-}
-
 /// Scales `image` up just enough that it fully covers a `target_w` x
 /// `target_h` box (never leaves either axis short), then center-crops
 /// whatever overflows on the other axis -- CSS `background-size: cover`,
@@ -281,8 +228,8 @@ mod cover_crop_tests {
 }
 
 /// Draws the card border once, then dispatches to a real rendered cover
-/// image (`images.cover`, when it's actually built for the track
-/// currently playing) or the hashed-color monogram placeholder --
+/// image (`images.cover`, when it's actually built for `current_uri`, the
+/// track currently playing, or `None` to force the placeholder) or the hashed-color monogram placeholder --
 /// exactly one of the two ever renders into `inner`, never both. Falling
 /// back to the placeholder is a complete, good-looking state on its own
 /// (not a degraded one), covering every non-error-worthy reason a real
@@ -291,7 +238,7 @@ mod cover_crop_tests {
 /// itself failing.
 pub(super) fn render_art(
     frame: &mut Frame,
-    app: &AppState,
+    current_uri: Option<&str>,
     images: &mut ImageState,
     artist: &str,
     album: &str,
@@ -316,7 +263,6 @@ pub(super) fn render_art(
         return;
     }
 
-    let current_uri = app.current_track_uri.as_deref();
     let cover = images
         .cover_image
         .as_ref()
@@ -403,12 +349,11 @@ pub(super) fn render_art(
     render_art_placeholder(frame, artist, album, inner);
 }
 
+/// The monogram in the art's hashed colour, centred in `inner`. Foreground
+/// only: the terminal may be transparent, so the card is never filled.
 pub(super) fn render_art_placeholder(frame: &mut Frame, artist: &str, album: &str, inner: Rect) {
-    let bg = art_color(artist, album);
-    frame.render_widget(Block::default().style(Style::default().bg(bg)), inner);
     let text_style = Style::default()
-        .bg(bg)
-        .fg(Color::White)
+        .fg(art_color(artist, album))
         .add_modifier(Modifier::BOLD);
     let top_pad = inner.height / 2;
     let mut lines: Vec<Line> = (0..top_pad).map(|_| Line::from("")).collect();
@@ -419,4 +364,30 @@ pub(super) fn render_art_placeholder(frame: &mut Frame, artist: &str, album: &st
             .style(text_style),
         inner,
     );
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn the_placeholder_has_no_fill_and_a_coloured_monogram() {
+        let mut terminal = Terminal::new(TestBackend::new(12, 6)).unwrap();
+        terminal
+            .draw(|f| render_art_placeholder(f, "artist", "album", f.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        for y in 0..6 {
+            for x in 0..12 {
+                assert_eq!(buf[(x, y)].bg, Color::Reset, "({x},{y})");
+            }
+        }
+        let (x, y) = (0..6)
+            .flat_map(|y| (0..12).map(move |x| (x, y)))
+            .find(|&(x, y)| buf[(x, y)].symbol() == "A")
+            .expect("the monogram is drawn");
+        assert_eq!(buf[(x, y)].fg, art_color("artist", "album"));
+        assert_eq!(buf[(x + 1, y)].symbol(), "A");
+    }
 }

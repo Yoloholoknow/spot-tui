@@ -8,17 +8,28 @@ use crate::player::play_liked_song;
 use crate::state::{AppState, ConfirmAction, LIBRARY_ENTRIES, PendingConfirm};
 use crossterm::event::{KeyCode, KeyEvent};
 
+/// The four entries, then the pinned playlists (`AppState::library_home_pinned`).
 pub fn home(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
-    let lib = &mut ctx.app.library;
-    if move_selection(&mut lib.home_selected, LIBRARY_ENTRIES.len(), key.code) {
+    let len = ctx.app.library_home_len();
+    if move_selection(&mut ctx.app.library.home_selected, len, key.code) {
         return true;
     }
     match key.code {
         KeyCode::Esc | KeyCode::Left => ctx.app.nav.escape(),
         KeyCode::Enter | KeyCode::Right => {
-            let (_, screen) = LIBRARY_ENTRIES[lib.home_selected];
-            ctx.app.nav.push(screen);
-            ctx.svc.ensure_loaded(ctx.app, screen);
+            let selected = ctx.app.library.home_selected;
+            if let Some(&(_, screen)) = LIBRARY_ENTRIES.get(selected) {
+                ctx.app.nav.push(screen);
+                ctx.svc.ensure_loaded(ctx.app, screen);
+            } else if let Some(playlist) = ctx
+                .app
+                .library_home_pinned()
+                .get(selected - LIBRARY_ENTRIES.len())
+                .map(|p| (*p).clone())
+            {
+                // As Enter on the row in Your Playlists.
+                ctx.svc.open_playlist_detail(ctx.app, playlist);
+            }
         }
         _ => return false,
     }

@@ -22,7 +22,7 @@ pub use overlays::{
     ConfirmAction, ConfirmSeverity, PendingConfirm, PlaylistPicker, QuickJump, QuickJumpEntry,
     QuickJumpKind, TextPrompt, TextPromptAction, quick_jump_entries,
 };
-pub use playback::{LyricsState, PLAYBACK_MODES_WIDTH, RepeatMode, ShuffleMode, playback_modes};
+pub use playback::{LyricsState, RepeatMode, ShuffleMode};
 pub use screens::{
     AlbumDetailState, ArtistDetailState, DevicesState, LibraryState, PlaylistDetailState,
     QueueState,

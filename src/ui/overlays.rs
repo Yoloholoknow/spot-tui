@@ -34,20 +34,126 @@ pub(super) const OVERLAY_PAD_X: u16 = 1;
 /// clip.
 pub(super) const OVERLAY_CHROME_X: u16 = 2 + 2 * OVERLAY_PAD_X;
 
-pub(super) fn render_text_prompt_overlay(frame: &mut Frame, prompt: &TextPrompt) {
+pub(super) fn render_text_prompt_overlay(frame: &mut Frame, hits: &mut Hits, prompt: &TextPrompt) {
     let area = centered_rect(frame.area(), OVERLAY_PROMPT_WIDTH, OVERLAY_PROMPT_HEIGHT);
+    register_backdrop(hits, frame.area(), area);
     frame.render_widget(Clear, area);
     let text = cursor_text(&prompt.query, prompt.cursor);
-    frame.render_widget(
-        Paragraph::new(text).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(ACCENT))
-                .padding(Padding::horizontal(OVERLAY_PAD_X))
-                .title(prompt.title.clone()),
-        ),
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(ACCENT))
+        .padding(Padding::horizontal(OVERLAY_PAD_X))
+        .title(prompt.title.clone());
+    let field = block.inner(area);
+    frame.render_widget(Paragraph::new(text).block(block), area);
+    // A click in the field moves the cursor there; `Hits::resolve` fills in
+    // the column and `prompt_cursor_for_column` turns it into a char index.
+    hits.add(field, Action::Overlay(OverlayAction::PromptCursor(0)));
+    render_border_buttons(
+        frame,
+        hits,
         area,
+        &[
+            (
+                " Esc cancel ",
+                Style::default().fg(DIM),
+                OverlayAction::PromptCancel,
+            ),
+            (
+                " Enter OK ",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                OverlayAction::PromptOk,
+            ),
+        ],
     );
+}
+
+/// The char index a click on display column `col` of the prompt's field
+/// puts the cursor at. The field draws `cursor_text`: the query with a
+/// one-cell cursor glyph at char index `cursor`, so the glyph's own column
+/// keeps the cursor where it is. A click on either half of a wide (CJK)
+/// character lands before it; past the end of the text lands at the end.
+pub fn prompt_cursor_for_column(query: &str, cursor: usize, col: usize) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    let len = query.chars().count();
+    let cursor = cursor.min(len);
+    let mut x = 0;
+    for (i, c) in query.chars().enumerate() {
+        if i == cursor {
+            if col == x {
+                return cursor;
+            }
+            x += 1;
+        }
+        let w = c.width().unwrap_or(0);
+        if col < x + w {
+            return i;
+        }
+        x += w;
+    }
+    len
+}
+
+/// An overlay's backdrop: `Dismiss` over the whole frame, so a click
+/// anywhere outside the box closes it (Esc; `n` on a confirm), then the box
+/// itself as inert, so a click on its border or padding does nothing. The
+/// overlay's own controls are registered after this and sit on top.
+fn register_backdrop(hits: &mut Hits, frame_area: Rect, box_area: Rect) {
+    hits.add(frame_area, Action::Overlay(OverlayAction::Dismiss));
+    hits.add(box_area, Action::None);
+}
+
+/// Draws `buttons` right-aligned in the bottom border of `area`, one border
+/// cell apart, and registers each as a target. All or none: when the border
+/// cannot hold every button with its corners intact, none is drawn, and the
+/// keys (and a click outside, for the cancel) still work.
+fn render_border_buttons(
+    frame: &mut Frame,
+    hits: &mut Hits,
+    area: Rect,
+    buttons: &[(&str, Style, OverlayAction)],
+) {
+    use unicode_width::UnicodeWidthStr;
+    if area.height < 2 || buttons.is_empty() {
+        return;
+    }
+    let total: usize = buttons
+        .iter()
+        .map(|(label, ..)| label.width())
+        .sum::<usize>()
+        + buttons.len()
+        - 1;
+    // Two corners, plus one plain border cell on each side.
+    if total > usize::from(area.width.saturating_sub(4)) {
+        return;
+    }
+    let y = area.bottom() - 1;
+    let mut x = area.right() - 2 - total as u16;
+    for (label, style, action) in buttons {
+        let rect = Rect::new(x, y, label.width() as u16, 1);
+        frame.render_widget(Paragraph::new(Span::styled(*label, *style)), rect);
+        hits.add(rect, Action::Overlay(action.clone()));
+        x += rect.width + 1;
+    }
+}
+
+/// Registers one target per visible row of a list overlay's body: `row(i)`
+/// for display index `i`, starting at the list's scroll `offset`.
+fn register_overlay_rows(
+    hits: &mut Hits,
+    body: Rect,
+    offset: usize,
+    len: usize,
+    row: impl Fn(usize) -> OverlayAction,
+) {
+    for (line, i) in (offset..len).take(usize::from(body.height)).enumerate() {
+        let rect = Rect {
+            y: body.y + line as u16,
+            height: 1,
+            ..body
+        };
+        hits.add(rect, Action::Overlay(row(i)));
+    }
 }
 
 /// Greedy word-wrap, close enough to `Paragraph`'s `Wrap` to predict it:
@@ -172,7 +278,7 @@ pub(super) fn render_empty_state(
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
 }
 
-pub(super) fn render_confirm_overlay(frame: &mut Frame, confirm: &PendingConfirm) {
+pub(super) fn render_confirm_overlay(frame: &mut Frame, hits: &mut Hits, confirm: &PendingConfirm) {
     let frame_area = frame.area();
     // Messages wrap and the box grows to fit: long ones (a duplicate-track
     // warning naming both the track and the playlist) would otherwise run off
@@ -191,6 +297,7 @@ pub(super) fn render_confirm_overlay(frame: &mut Frame, confirm: &PendingConfirm
         ConfirmSeverity::Warn => WARN,
         ConfirmSeverity::Neutral => ACCENT,
     };
+    register_backdrop(hits, frame_area, area);
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(confirm.message.clone())
@@ -204,6 +311,20 @@ pub(super) fn render_confirm_overlay(frame: &mut Frame, confirm: &PendingConfirm
                     .padding(Padding::horizontal(OVERLAY_PAD_X)),
             ),
         area,
+    );
+    // In the bottom border, so the box keeps its height: `y` and `n`.
+    render_border_buttons(
+        frame,
+        hits,
+        area,
+        &[
+            (
+                " y Yes ",
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+                OverlayAction::ConfirmYes,
+            ),
+            (" n No ", Style::default(), OverlayAction::ConfirmNo),
+        ],
     );
 }
 
@@ -287,8 +408,14 @@ mod playlist_has_track_tests {
 /// Deliberately stops at the chrome: the picker has real `Fetch`-state
 /// arms of its own and quick jump doesn't, so pushing that into a shared
 /// enum would be more machinery than the duplication it removes.
-pub(super) fn filter_overlay_body(frame: &mut Frame, title: &str, filter: &ListFilter) -> Rect {
+pub(super) fn filter_overlay_body(
+    frame: &mut Frame,
+    hits: &mut Hits,
+    title: &str,
+    filter: &ListFilter,
+) -> Rect {
     let area = centered_rect(frame.area(), OVERLAY_LIST_WIDTH, OVERLAY_LIST_HEIGHT);
+    register_backdrop(hits, frame.area(), area);
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -311,10 +438,11 @@ pub(super) fn filter_overlay_body(frame: &mut Frame, title: &str, filter: &ListF
 pub(super) fn render_playlist_picker_overlay(
     frame: &mut Frame,
     app: &AppState,
+    hits: &mut Hits,
     picker: &PlaylistPicker,
     list_state: &mut ListState,
 ) {
-    let body = filter_overlay_body(frame, "Add to playlist", &picker.filter);
+    let body = filter_overlay_body(frame, hits, "Add to playlist", &picker.filter);
 
     let label = |p: &crate::api::library::PlaylistSummary| p.name.clone();
     match &app.library.playlists {
@@ -371,7 +499,216 @@ pub(super) fn render_playlist_picker_overlay(
                 picker.filter.query.is_empty(),
                 list_state,
             );
+            register_overlay_rows(
+                hits,
+                body,
+                list_state.offset(),
+                ordered.len(),
+                OverlayAction::PickRow,
+            );
         }
+    }
+}
+
+#[cfg(test)]
+mod overlay_click_tests {
+
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::collections::HashSet;
+
+    const SIZES: [(u16, u16); 4] = [(160, 40), (80, 24), (40, 10), (1, 1)];
+
+    fn app() -> AppState {
+        AppState::new(false, HashSet::new(), HashSet::new(), 0)
+    }
+
+    fn draw(w: u16, h: u16, app: &AppState) -> Hits {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut scroll = ScrollState::default();
+        let mut images = ImageState::default();
+        terminal
+            .draw(|f| render(f, app, &mut scroll, &mut images))
+            .unwrap();
+        scroll.hits
+    }
+
+    fn cells(w: u16, h: u16) -> impl Iterator<Item = (u16, u16)> {
+        (0..h).flat_map(move |y| (0..w).map(move |x| (x, y)))
+    }
+
+    fn has(hits: &Hits, w: u16, h: u16, pred: impl Fn(&OverlayAction) -> bool) -> bool {
+        cells(w, h).any(|(x, y)| matches!(hits.at(x, y), Some(Action::Overlay(a)) if pred(a)))
+    }
+
+    /// Every cell is an overlay target or inert: nothing underneath shows through.
+    fn assert_sealed(hits: &Hits, w: u16, h: u16, name: &str) {
+        for (x, y) in cells(w, h) {
+            assert!(
+                matches!(hits.at(x, y), Some(Action::Overlay(_) | Action::None)),
+                "{name} {w}x{h}: ({x},{y}) is {:?}",
+                hits.at(x, y)
+            );
+        }
+    }
+
+    fn apps() -> Vec<(&'static str, AppState)> {
+        let mut confirm = app();
+        confirm.pending_confirm = Some(PendingConfirm {
+            message: "Delete \u{65e5}\u{672c}\u{8a9e} playlist? This cannot be undone. y/n".into(),
+            action: ConfirmAction::Quit,
+        });
+        let mut prompt = app();
+        prompt.text_prompt = Some(TextPrompt::new(
+            "Rename playlist",
+            "\u{65e5}\u{672c}\u{8a9e} mix",
+            TextPromptAction::CreatePlaylist,
+        ));
+        let mut picker = app();
+        picker.library.playlists = Fetch::Ready(
+            (0..30)
+                .map(|n| crate::api::library::PlaylistSummary {
+                    uri: format!("spotify:playlist:{n}"),
+                    name: format!("\u{65e5}\u{672c} list {n}"),
+                    track_count: 1,
+                })
+                .collect(),
+        );
+        picker.playlist_picker = Some(PlaylistPicker {
+            track_uri: "spotify:track:t".into(),
+            selected: 0,
+            filter: ListFilter::default(),
+        });
+        let mut jump = app();
+        jump.quick_jump = Some(QuickJump {
+            filter: ListFilter::default(),
+            selected: 0,
+        });
+        vec![
+            ("confirm", confirm),
+            ("prompt", prompt),
+            ("picker", picker),
+            ("quick jump", jump),
+        ]
+    }
+
+    #[test]
+    fn every_overlay_renders_its_targets_at_every_size() {
+        for (name, app) in apps() {
+            for (w, h) in SIZES {
+                let hits = draw(w, h, &app);
+                assert_sealed(&hits, w, h, name);
+                if (w, h) == (1, 1) {
+                    continue;
+                }
+                // At 40x10 the 50x16 list box fills the frame: no outside.
+                let big = w >= 80;
+                if big {
+                    assert_eq!(
+                        hits.at(0, 0),
+                        Some(&Action::Overlay(OverlayAction::Dismiss)),
+                        "{name} {w}x{h}: outside dismisses"
+                    );
+                }
+                match name {
+                    "confirm" if big => {
+                        assert!(has(&hits, w, h, |a| *a == OverlayAction::ConfirmYes));
+                        assert!(has(&hits, w, h, |a| *a == OverlayAction::ConfirmNo));
+                    }
+                    "prompt" => {
+                        assert!(has(&hits, w, h, |a| matches!(
+                            a,
+                            OverlayAction::PromptCursor(_)
+                        )));
+                        if big {
+                            assert!(has(&hits, w, h, |a| *a == OverlayAction::PromptOk));
+                            assert!(has(&hits, w, h, |a| *a == OverlayAction::PromptCancel));
+                        }
+                    }
+                    "picker" => {
+                        assert!(has(&hits, w, h, |a| *a == OverlayAction::PickRow(0)));
+                        assert!(!has(&hits, w, h, |a| *a == OverlayAction::PickRow(30)));
+                    }
+                    "quick jump" => {
+                        assert!(has(&hits, w, h, |a| *a == OverlayAction::JumpRow(0)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn list_rows_follow_the_scroll_offset() {
+        let (_, mut app) = apps().remove(2);
+        app.playlist_picker.as_mut().unwrap().selected = 29;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut scroll = ScrollState::default();
+        let mut images = ImageState::default();
+        terminal
+            .draw(|f| render(f, &app, &mut scroll, &mut images))
+            .unwrap();
+        let hits = &scroll.hits;
+        assert!(has(hits, 80, 24, |a| *a == OverlayAction::PickRow(29)));
+        assert!(!has(hits, 80, 24, |a| *a == OverlayAction::PickRow(0)));
+        // The selected (last) row sits on the body's last line.
+        let row_y = cells(80, 24)
+            .find(|&(x, y)| hits.at(x, y) == Some(&Action::Overlay(OverlayAction::PickRow(29))))
+            .map(|(_, y)| y)
+            .unwrap();
+        let below = cells(80, 24)
+            .filter(|&(_, y)| y == row_y + 1)
+            .any(|(x, y)| {
+                matches!(
+                    hits.at(x, y),
+                    Some(Action::Overlay(OverlayAction::PickRow(_)))
+                )
+            });
+        assert!(!below);
+    }
+
+    #[test]
+    fn a_resize_while_open_lands_on_the_new_layout() {
+        let (_, app) = apps().remove(0);
+        let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
+        let mut scroll = ScrollState::default();
+        let mut images = ImageState::default();
+        terminal
+            .draw(|f| render(f, &app, &mut scroll, &mut images))
+            .unwrap();
+        let yes = Action::Overlay(OverlayAction::ConfirmYes);
+        let old = cells(160, 40).find(|&(x, y)| scroll.hits.at(x, y) == Some(&yes));
+        terminal.backend_mut().resize(80, 24);
+        terminal.resize(Rect::new(0, 0, 80, 24)).unwrap();
+        terminal
+            .draw(|f| render(f, &app, &mut scroll, &mut images))
+            .unwrap();
+        let new = cells(80, 24).find(|&(x, y)| scroll.hits.at(x, y) == Some(&yes));
+        assert!(old.is_some() && new.is_some());
+        assert_ne!(old, new, "the button moved with the box");
+        // Nothing of the old layout is left beyond the new frame.
+        assert_eq!(scroll.hits.at(150, 35), None);
+    }
+
+    #[test]
+    fn prompt_column_maps_to_a_char_index_cjk_safe() {
+        // "日本語" with the cursor at the end draws "日本語█".
+        let q = "\u{65e5}\u{672c}\u{8a9e}";
+        let at = |cursor, col| prompt_cursor_for_column(q, cursor, col);
+        assert_eq!([at(3, 0), at(3, 1)], [0, 0], "both halves of 日");
+        assert_eq!([at(3, 2), at(3, 3)], [1, 1]);
+        assert_eq!([at(3, 4), at(3, 5)], [2, 2]);
+        assert_eq!([at(3, 6), at(3, 7), at(3, 40)], [3, 3, 3], "the end");
+        // Cursor after 日 draws "日█本語": the glyph takes column 2.
+        assert_eq!(at(1, 1), 0);
+        assert_eq!(at(1, 2), 1, "the cursor glyph keeps the cursor");
+        assert_eq!([at(1, 3), at(1, 4)], [1, 1], "本");
+        assert_eq!([at(1, 5), at(1, 6)], [2, 2], "語");
+        assert_eq!(at(1, 7), 3);
+        // Empty field: always 0.
+        assert_eq!(prompt_cursor_for_column("", 0, 9), 0);
+        // A stale cursor past the end never yields an index past it.
+        assert_eq!(prompt_cursor_for_column("ab", 9, 9), 2);
     }
 }
 
@@ -381,10 +718,11 @@ pub(super) fn render_playlist_picker_overlay(
 pub(super) fn render_quick_jump_overlay(
     frame: &mut Frame,
     app: &AppState,
+    hits: &mut Hits,
     qj: &QuickJump,
     list_state: &mut ListState,
 ) {
-    let body = filter_overlay_body(frame, "Quick jump", &qj.filter);
+    let body = filter_overlay_body(frame, hits, "Quick jump", &qj.filter);
     let entries = quick_jump_entries(app, &qj.filter);
     let label = |e: &QuickJumpEntry| e.label.clone();
     let display = filtered_sorted(&entries, &qj.filter, &label);
@@ -397,4 +735,13 @@ pub(super) fn render_quick_jump_overlay(
         qj.filter.query.is_empty(),
         list_state,
     );
+    if !display.is_empty() {
+        register_overlay_rows(
+            hits,
+            body,
+            list_state.offset(),
+            display.len(),
+            OverlayAction::JumpRow,
+        );
+    }
 }

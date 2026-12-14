@@ -45,7 +45,6 @@ pub struct AppState {
     /// sheet with nothing to romanize). Cleared with `lyrics` on track change.
     pub romanized_lines: Option<Vec<Option<crate::lyrics::romanize::RomanLine>>>,
     pub current_line: Option<usize>,
-    pub fullscreen: bool,
     /// `None`: no track loaded (not the same as disconnected). `Some(true)`
     /// playing, `Some(false)` paused, so "broken" and "paused" look different.
     pub playing: Option<bool>,
@@ -63,7 +62,17 @@ pub struct AppState {
     /// across track changes, since mute is a device state.
     pub muted_volume: Option<u16>,
     pub nav: Nav,
+    /// Cursor over `sidebar_rows`: the menu rows are drawn as the icon rail,
+    /// the playlist rows in the drawer.
     pub sidebar_sel: usize,
+    /// The now-playing panel on the right (`\`). It also hides on its own on
+    /// narrow terminals and on Help; see `ui::shell`.
+    pub panel_visible: bool,
+    /// The playlists drawer beside the rail (`b`).
+    pub drawer_open: bool,
+    /// Seek-bar drag in progress: the fraction the thumb is drawn at. The seek
+    /// itself is sent once, on release.
+    pub seek_drag: Option<f32>,
     pub search: SearchState,
     pub library: LibraryState,
     pub queue: QueueState,
@@ -135,7 +144,6 @@ impl AppState {
             romanize_lyrics,
             romanized_lines: None,
             current_line: None,
-            fullscreen: false,
             playing: None,
             position: Duration::ZERO,
             word_sync_lead: Duration::ZERO,
@@ -144,6 +152,9 @@ impl AppState {
             muted_volume: None,
             nav: Nav::new(),
             sidebar_sel: 0,
+            panel_visible: true,
+            drawer_open: false,
+            seek_drag: None,
             library: LibraryState::new(),
             queue: QueueState::new(),
             devices: DevicesState::new(),
@@ -224,6 +235,24 @@ impl AppState {
             ),
             _ => Vec::new(),
         }
+    }
+
+    /// The pinned playlists listed on the Library home under its four
+    /// entries, in the drawer's order. Shared by rendering and key handling so
+    /// they agree on what row N is.
+    pub fn library_home_pinned(&self) -> Vec<&PlaylistSummary> {
+        match &self.library.playlists {
+            Fetch::Ready(items) => items
+                .iter()
+                .filter(|p| self.pinned_playlists.contains(&p.uri))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Rows on the Library home: its four entries, then the pinned playlists.
+    pub fn library_home_len(&self) -> usize {
+        LIBRARY_ENTRIES.len() + self.library_home_pinned().len()
     }
 
     /// Pinned tracks first, except during move mode, which needs display

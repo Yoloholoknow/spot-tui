@@ -43,9 +43,6 @@ const SYSTEM_FONTS: &[(&str, u32)] = &[
 /// Line pitch within one lyric, and the gap after it, as multiples of the font size.
 const LINE_PITCH: f32 = 1.2;
 const SPACER: f32 = 0.55;
-/// How far above the current line the compact view starts, in font sizes: about
-/// one already-sung line, as `top_anchored_offset` keeps in the text view.
-const COMPACT_LEAD: f32 = LINE_PITCH + SPACER;
 
 struct Face {
     path: PathBuf,
@@ -197,14 +194,6 @@ pub struct StyledLine {
     pub chars: Option<Vec<[u8; 3]>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Anchor {
-    /// Fullscreen: the current line sits mid-viewport.
-    Centered,
-    /// Now Playing: the current line sits near the top, one sung line above it.
-    Top,
-}
-
 struct Block {
     top: f32,
     height: f32,
@@ -244,29 +233,19 @@ fn layout(fonts: &mut FontSet, lines: &[StyledLine], px: f32, max_w: f32) -> She
     Sheet { blocks, total: top }
 }
 
-/// Pixels of the sheet scrolled off the top. May be negative: like the text
-/// view's padding, it lets the first and last lines reach the anchor.
-fn scroll_offset(
-    sheet: &Sheet,
-    current: Option<usize>,
-    anchor: Anchor,
-    view_h: f32,
-    px: f32,
-) -> f32 {
+/// Pixels of the sheet scrolled off the top, putting the current line's middle
+/// at the view's middle. May be negative: like the text view's padding, it lets
+/// the first and last lines reach the middle.
+fn scroll_offset(sheet: &Sheet, current: Option<usize>, view_h: f32) -> f32 {
     let Some(block) = current.and_then(|i| sheet.blocks.get(i)) else {
         // A status message or unsynced text: centred if it fits, else from the top.
-        return match anchor {
-            Anchor::Centered if sheet.total < view_h => -(view_h - sheet.total) / 2.0,
-            _ => 0.0,
+        return if sheet.total < view_h {
+            -(view_h - sheet.total) / 2.0
+        } else {
+            0.0
         };
     };
-    match anchor {
-        Anchor::Centered => block.top + block.height / 2.0 - view_h / 2.0,
-        Anchor::Top => {
-            let max = (sheet.total - view_h).max(0.0);
-            (block.top - px * COMPACT_LEAD).clamp(0.0, max)
-        }
-    }
+    block.top + block.height / 2.0 - view_h / 2.0
 }
 
 /// The whole cell rows, as pixel rows `[y0, y1)`, covered by the current line when
@@ -604,7 +583,6 @@ fn cache_key(
     current: Option<usize>,
     size: (u32, u32),
     scale: f32,
-    anchor: Anchor,
     alignment: Alignment,
     sweep: bool,
 ) -> u64 {
@@ -617,7 +595,6 @@ fn cache_key(
     current.hash(&mut hasher);
     size.hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
-    (anchor == Anchor::Centered).hash(&mut hasher);
     (alignment == Alignment::Center).hash(&mut hasher);
     hasher.finish()
 }
@@ -817,6 +794,10 @@ struct Built {
     key: u64,
     sheet: Sheet,
     offset: f32,
+    /// Whether rows are centred horizontally (else left-aligned).
+    centered: bool,
+    /// The font size the sheet was laid out at, in pixels.
+    px: f32,
     /// Pixel rows of the swept line, when the current line is swept.
     band: Option<(u32, u32)>,
     base: Layer,
@@ -836,7 +817,8 @@ struct EdgeLayer {
 #[derive(Default)]
 pub struct BigLyrics {
     pub enabled: bool,
-    pub scale_fullscreen: f32,
+    /// The one lyric size, in multiples of the cell height: every line, current
+    /// or not, is drawn at it (`lyrics_scale_compact`).
     pub scale_compact: f32,
     fonts: Option<FontSet>,
     built: Option<Built>,
@@ -863,7 +845,6 @@ impl BigLyrics {
         };
         Self {
             enabled: fonts.is_some(),
-            scale_fullscreen: cfg.lyrics_scale_fullscreen.clamp(0.5, 8.0),
             scale_compact: cfg.lyrics_scale_compact.clamp(0.5, 8.0),
             fonts,
             ..Self::default()
@@ -880,6 +861,74 @@ impl BigLyrics {
         self.next_id = self.next_id.wrapping_add(1) & 0xFFFF;
         0x00B0_0000 | self.next_id.max(1)
     }
+
+    /// Where each line of the last drawn sheet sits, in cells of `area` (the area
+    /// it was drawn into): one rect per wrapped text row, tagged with its index in
+    /// `body_lines`, clipped to the area. Spacers and rows scrolled out of view
+    /// have none. Empty when nothing has been drawn.
+    pub(super) fn line_rects(&self, area: Rect, cell: (u16, u16)) -> Vec<(usize, Rect)> {
+        let Some(built) = &self.built else {
+            return Vec::new();
+        };
+        let (cell_w, cell_h) = (f32::from(cell.0.max(1)), f32::from(cell.1.max(1)));
+        let view_w = f32::from(area.width) * cell_w;
+        let pitch = built.px * LINE_PITCH;
+        let mut out = Vec::new();
+        for (i, block) in built.sheet.blocks.iter().enumerate() {
+            for (r, row) in block.rows.iter().enumerate() {
+                let top = block.top - built.offset + r as f32 * pitch;
+                let y0 = (top / cell_h).floor().max(0.0);
+                let y1 = ((top + pitch) / cell_h).ceil().min(f32::from(area.height));
+                let x0 = if built.centered {
+                    ((view_w - row.width) / 2.0).max(0.0)
+                } else {
+                    0.0
+                };
+                let c0 = (x0 / cell_w).floor().max(0.0);
+                let c1 = ((x0 + row.width) / cell_w)
+                    .ceil()
+                    .min(f32::from(area.width));
+                if y1 <= y0 || c1 <= c0 {
+                    continue;
+                }
+                out.push((
+                    i,
+                    Rect {
+                        x: area.x + c0 as u16,
+                        y: area.y + y0 as u16,
+                        width: (c1 - c0) as u16,
+                        height: (y1 - y0) as u16,
+                    },
+                ));
+            }
+        }
+        out
+    }
+
+    /// The font size, in pixels, each non-blank line of the last sheet was laid
+    /// out at.
+    #[cfg(test)]
+    pub(super) fn line_font_px(&self) -> Vec<f32> {
+        self.built.as_ref().map_or_else(Vec::new, |b| {
+            b.sheet
+                .blocks
+                .iter()
+                .filter(|block| !block.rows.is_empty())
+                .map(|block| block.height / (block.rows.len() as f32 * LINE_PITCH))
+                .collect()
+        })
+    }
+
+    /// Enabled with the system fonts at `scale`, or `None` where there are none.
+    #[cfg(test)]
+    pub(super) fn with_system_fonts(scale: f32) -> Option<Self> {
+        Some(Self {
+            enabled: true,
+            scale_compact: scale,
+            fonts: Some(FontSet::discover(None)?),
+            ..Self::default()
+        })
+    }
 }
 
 /// Draws the lyrics into `area` as images. Returns `false`, having drawn
@@ -894,7 +943,6 @@ pub(super) fn render_big_lyrics(
     app: &AppState,
     images: &mut ImageState,
     area: Rect,
-    anchor: Anchor,
     alignment: Alignment,
 ) -> bool {
     let Some(picker) = images.picker.as_ref() else {
@@ -906,10 +954,7 @@ pub(super) fn render_big_lyrics(
     let (cell_w, cell_h) = real_cell_size(Some(picker));
     let (cell_w, cell_h) = (cell_w.max(1) as u32, cell_h.max(1) as u32);
     let big = &mut images.big_lyrics;
-    let scale = match anchor {
-        Anchor::Centered => big.scale_fullscreen,
-        Anchor::Top => big.scale_compact,
-    };
+    let scale = big.scale_compact;
     if !big.enabled || big.fonts.is_none() || area.width < 8 || area.height < 3 {
         return false;
     }
@@ -955,7 +1000,6 @@ pub(super) fn render_big_lyrics(
         current_row,
         size,
         scale,
-        anchor,
         alignment,
         sweep_line.is_some(),
     );
@@ -967,7 +1011,7 @@ pub(super) fn render_big_lyrics(
         let old = big.built.take();
         let fonts = big.fonts.as_mut().expect("checked above");
         let sheet = layout(fonts, &lines, px, size.0 as f32);
-        let offset = scroll_offset(&sheet, current_row, anchor, size.1 as f32, px);
+        let offset = scroll_offset(&sheet, current_row, size.1 as f32);
         let band = sweep_band(&sheet, current_row, offset, cell_h, size.1);
         let img = rasterize(
             fonts,
@@ -1032,6 +1076,8 @@ pub(super) fn render_big_lyrics(
             key,
             sheet,
             offset,
+            centered: centered_text,
+            px,
             band,
             base: Layer { id },
             strip,
@@ -1328,7 +1374,7 @@ mod tests {
     #[test]
     fn centered_puts_the_current_line_mid_viewport() {
         let sheet = sheet_of(&[50.0; 20]);
-        let offset = scroll_offset(&sheet, Some(10), Anchor::Centered, 200.0, 40.0);
+        let offset = scroll_offset(&sheet, Some(10), 200.0);
         // Block 10 spans 500..550, so its middle (525) lands at 100.
         assert_eq!(offset, 425.0);
     }
@@ -1336,34 +1382,15 @@ mod tests {
     #[test]
     fn centered_lets_the_first_line_reach_the_middle() {
         let sheet = sheet_of(&[50.0; 20]);
-        assert!(scroll_offset(&sheet, Some(0), Anchor::Centered, 200.0, 40.0) < 0.0);
-    }
-
-    #[test]
-    fn top_anchor_clamps_at_both_ends_like_the_text_view() {
-        let sheet = sheet_of(&[50.0; 20]);
-        assert_eq!(
-            scroll_offset(&sheet, Some(0), Anchor::Top, 200.0, 40.0),
-            0.0
-        );
-        assert_eq!(
-            scroll_offset(&sheet, Some(19), Anchor::Top, 200.0, 40.0),
-            sheet.total - 200.0
-        );
+        assert!(scroll_offset(&sheet, Some(0), 200.0) < 0.0);
     }
 
     #[test]
     fn a_short_status_message_is_centred_and_a_long_sheet_starts_at_the_top() {
         let short = sheet_of(&[50.0]);
-        assert_eq!(
-            scroll_offset(&short, None, Anchor::Centered, 250.0, 40.0),
-            -100.0
-        );
+        assert_eq!(scroll_offset(&short, None, 250.0), -100.0);
         let long = sheet_of(&[50.0; 20]);
-        assert_eq!(
-            scroll_offset(&long, None, Anchor::Centered, 250.0, 40.0),
-            0.0
-        );
+        assert_eq!(scroll_offset(&long, None, 250.0), 0.0);
     }
 
     #[test]
@@ -1397,35 +1424,21 @@ mod tests {
 
     #[test]
     fn the_cache_key_ignores_nothing_it_should_notice() {
-        let key = |text: &str,
-                   current: usize,
-                   size: (u32, u32),
-                   scale: f32,
-                   anchor: Anchor,
-                   sweep: bool| {
+        let key = |text: &str, current: usize, size: (u32, u32), scale: f32, sweep: bool| {
             let line = StyledLine {
                 text: text.into(),
                 rgb: [1, 2, 3],
                 chars: None,
             };
-            cache_key(
-                &[line],
-                Some(current),
-                size,
-                scale,
-                anchor,
-                Alignment::Left,
-                sweep,
-            )
+            cache_key(&[line], Some(current), size, scale, Alignment::Left, sweep)
         };
-        let base = key("a", 0, (10, 10), 2.0, Anchor::Centered, false);
-        assert_eq!(base, key("a", 0, (10, 10), 2.0, Anchor::Centered, false));
-        assert_ne!(base, key("b", 0, (10, 10), 2.0, Anchor::Centered, false));
-        assert_ne!(base, key("a", 1, (10, 10), 2.0, Anchor::Centered, false));
-        assert_ne!(base, key("a", 0, (10, 11), 2.0, Anchor::Centered, false));
-        assert_ne!(base, key("a", 0, (10, 10), 2.5, Anchor::Centered, false));
-        assert_ne!(base, key("a", 0, (10, 10), 2.0, Anchor::Top, false));
-        assert_ne!(base, key("a", 0, (10, 10), 2.0, Anchor::Centered, true));
+        let base = key("a", 0, (10, 10), 2.0, false);
+        assert_eq!(base, key("a", 0, (10, 10), 2.0, false));
+        assert_ne!(base, key("b", 0, (10, 10), 2.0, false));
+        assert_ne!(base, key("a", 1, (10, 10), 2.0, false));
+        assert_ne!(base, key("a", 0, (10, 11), 2.0, false));
+        assert_ne!(base, key("a", 0, (10, 10), 2.5, false));
+        assert_ne!(base, key("a", 0, (10, 10), 2.0, true));
     }
 
     #[test]
@@ -1468,7 +1481,7 @@ mod tests {
         ];
         let (w, h, cell_h, px) = (700u32, 600u32, 40u32, 60.0f32);
         let sheet = layout(&mut fonts, &lines, px, w as f32);
-        let offset = scroll_offset(&sheet, Some(2), Anchor::Centered, h as f32, px);
+        let offset = scroll_offset(&sheet, Some(2), h as f32);
         let band = sweep_band(&sheet, Some(2), offset, cell_h, h).expect("swept line has a band");
         assert_eq!(band.0 % cell_h, 0);
         assert_eq!(band.1 % cell_h, 0);
@@ -1745,7 +1758,6 @@ mod tests {
             picker: Some(picker),
             big_lyrics: BigLyrics {
                 enabled: true,
-                scale_fullscreen: 2.0,
                 scale_compact: 1.3,
                 fonts: Some(fonts),
                 ..BigLyrics::default()
@@ -1773,14 +1785,7 @@ mod tests {
         let mut draw = |app: &AppState, images: &mut ImageState| {
             terminal
                 .draw(|f| {
-                    assert!(render_big_lyrics(
-                        f,
-                        app,
-                        images,
-                        area,
-                        Anchor::Centered,
-                        Alignment::Left
-                    ));
+                    assert!(render_big_lyrics(f, app, images, area, Alignment::Left));
                 })
                 .unwrap()
                 .buffer

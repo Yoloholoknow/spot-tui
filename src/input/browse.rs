@@ -2,7 +2,7 @@
 
 use super::lists::move_selection;
 use super::{KeyCtx, shift, tracks};
-use crate::player::play_context;
+use crate::player::{play_context, skip_to_queue_row};
 use crate::state::{Fetch, Screen};
 use crossterm::event::{KeyCode, KeyEvent};
 
@@ -19,6 +19,15 @@ pub fn help(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
             *scroll = 0;
             ctx.app.nav.goto(Screen::Library);
         }
+        code => return help_scroll(scroll, code),
+    }
+    true
+}
+
+/// Help's scrolling keys (Up/Down by a row, PageUp/PageDown by ten), shared
+/// with the wheel over Help. Returns whether `code` was one of them.
+pub fn help_scroll(scroll: &mut u16, code: KeyCode) -> bool {
+    match code {
         KeyCode::Up => *scroll = scroll.saturating_sub(1),
         KeyCode::Down => *scroll = scroll.saturating_add(1),
         KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
@@ -40,9 +49,23 @@ pub fn queue(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
             };
             move_selection(&mut ctx.app.queue.selected, len, key.code);
         }
+        // Skip ahead to the selected row, as clicking it in the panel does.
+        KeyCode::Enter => {
+            if let Some(row) = queue_enter_row(ctx.app) {
+                skip_to_queue_row(ctx.spirc, row);
+            }
+        }
         _ => return tracks::handle(ctx, key, false),
     }
     true
+}
+
+/// The queue row Enter skips to, if the selection is a real row.
+fn queue_enter_row(app: &crate::state::AppState) -> Option<usize> {
+    match &app.queue.fetch {
+        Fetch::Ready(s) if app.queue.selected < s.queue.len() => Some(app.queue.selected),
+        _ => None,
+    }
 }
 
 pub fn devices(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
@@ -160,4 +183,34 @@ pub fn album_detail(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
         _ => return tracks::handle(ctx, key, true),
     }
     true
+}
+
+#[cfg(test)]
+mod queue_enter_tests {
+    use super::*;
+    use crate::api::queue::QueueSummary;
+    use crate::api::search::TrackResult;
+    use crate::player::queue_row_skips;
+
+    #[test]
+    fn enter_on_the_queue_screen_skips_selected_row_plus_one() {
+        let mut app = crate::state::AppState::new(false, Default::default(), Default::default(), 0);
+        let t = |n: usize| TrackResult {
+            uri: format!("u{n}"),
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            artist_uri: String::new(),
+            album_uri: String::new(),
+        };
+        assert_eq!(queue_enter_row(&app), None);
+        app.queue.fetch = Fetch::Ready(QueueSummary {
+            currently_playing: None,
+            queue: vec![t(0), t(1), t(2)],
+        });
+        app.queue.selected = 2;
+        assert_eq!(queue_enter_row(&app).map(queue_row_skips), Some(3));
+        app.queue.selected = 3;
+        assert_eq!(queue_enter_row(&app), None);
+    }
 }

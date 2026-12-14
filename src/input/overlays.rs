@@ -3,7 +3,9 @@
 
 use super::{KeyCtx, go_to_screen, is_ctrl};
 use crate::player::play_context;
-use crate::state::{ConfirmAction, Focus, PendingConfirm, QuickJumpKind, Screen, TextPromptAction};
+use crate::state::{
+    AppState, ConfirmAction, Focus, PendingConfirm, QuickJumpKind, Screen, TextPromptAction,
+};
 use crossterm::event::{KeyCode, KeyEvent};
 
 /// `y`/`Enter` confirms and fires the action; `n`/`Esc` cancels; every other
@@ -119,12 +121,7 @@ pub fn handle_picker(ctx: &mut KeyCtx<'_>, code: KeyCode) {
             }
         }
         KeyCode::Enter => {
-            let picked = ctx.app.playlist_picker.as_ref().and_then(|picker| {
-                ctx.app
-                    .picker_display()
-                    .get(picker.selected)
-                    .map(|&(_, p)| (p.uri.clone(), p.name.clone()))
-            });
+            let picked = picker_choice(ctx.app);
             let Some(picker) = ctx.app.playlist_picker.take() else {
                 return;
             };
@@ -154,6 +151,23 @@ pub fn handle_picker(ctx: &mut KeyCtx<'_>, code: KeyCode) {
     }
 }
 
+/// The playlist (uri, name) the picker's Enter adds the track to: its
+/// selected row, if that row exists.
+pub(super) fn picker_choice(app: &AppState) -> Option<(String, String)> {
+    let picker = app.playlist_picker.as_ref()?;
+    app.picker_display()
+        .get(picker.selected)
+        .map(|&(_, p)| (p.uri.clone(), p.name.clone()))
+}
+
+/// What quick jump's Enter activates: its selected row, if that row exists.
+pub(super) fn quick_jump_choice(app: &AppState) -> Option<QuickJumpKind> {
+    let qj = app.quick_jump.as_ref()?;
+    app.quick_jump_matches()
+        .get(qj.selected)
+        .map(|e| e.kind.clone())
+}
+
 /// Same shape as the picker, plus `Ctrl+P` again to close (toggle) instead
 /// of inserting a stray `p`.
 pub fn handle_quick_jump(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
@@ -171,12 +185,7 @@ pub fn handle_quick_jump(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
             }
         }
         KeyCode::Enter => {
-            let picked = ctx.app.quick_jump.as_ref().and_then(|qj| {
-                ctx.app
-                    .quick_jump_matches()
-                    .get(qj.selected)
-                    .map(|e| e.kind.clone())
-            });
+            let picked = quick_jump_choice(ctx.app);
             ctx.app.quick_jump = None;
             if let Some(kind) = picked {
                 activate_quick_jump(ctx, kind);

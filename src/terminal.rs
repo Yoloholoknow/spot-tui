@@ -1,7 +1,7 @@
 //! Terminal setup and quirks: raw mode / alternate screen lifecycle, tmux
 //! zoom, and detecting which graphics protocol album art can use.
 
-use crossterm::event::{DisableFocusChange, EnableFocusChange};
+use crossterm::event::{DisableFocusChange, DisableMouseCapture, EnableFocusChange};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -9,19 +9,52 @@ use crossterm::{ExecutableCommand, execute};
 use ratatui_image::picker::{Picker, ProtocolType};
 use std::io::stdout;
 
+/// Mouse capture for buttons, drags and the wheel only: normal tracking
+/// (?1000), button-event tracking (?1002, motion only while a button is
+/// held) and SGR coordinates (?1006). Crossterm's `EnableMouseCapture` also
+/// turns on any-event tracking (?1003), which reports every cell the pointer
+/// crosses and wakes the loop for a redraw each time. `DisableMouseCapture`
+/// still undoes this (turning off ?1003 too is harmless).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnableButtonMouse;
+
+impl crossterm::Command for EnableButtonMouse {
+    fn write_ansi(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        f.write_str("\x1b[?1000h\x1b[?1002h\x1b[?1006h")
+    }
+
+    /// The Windows console API, as crossterm's own capture does.
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> std::io::Result<()> {
+        crossterm::Command::execute_winapi(&crossterm::event::EnableMouseCapture)
+    }
+
+    #[cfg(windows)]
+    fn is_ansi_code_supported(&self) -> bool {
+        // Windows' console has no any-motion mode to avoid: use crossterm's.
+        false
+    }
+}
+
 /// Enters raw mode and the alternate screen; restores both on drop.
 pub struct TerminalGuard;
 
 impl TerminalGuard {
     pub fn new() -> std::io::Result<Self> {
         enable_raw_mode()?;
-        execute!(stdout(), EnterAlternateScreen, EnableFocusChange)?;
+        execute!(
+            stdout(),
+            EnterAlternateScreen,
+            EnableFocusChange,
+            EnableButtonMouse
+        )?;
         Ok(Self)
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = stdout().execute(DisableMouseCapture);
         let _ = disable_raw_mode();
         let _ = stdout().execute(DisableFocusChange);
         let _ = stdout().execute(LeaveAlternateScreen);
@@ -31,6 +64,7 @@ impl Drop for TerminalGuard {
 /// Hands the terminal back to the shell for a moment (sign-in prints a link and
 /// waits in the normal screen). Pair with [`resume_tui`].
 pub fn suspend_tui() {
+    let _ = stdout().execute(DisableMouseCapture);
     let _ = disable_raw_mode();
     let _ = stdout().execute(DisableFocusChange);
     let _ = stdout().execute(LeaveAlternateScreen);
@@ -38,7 +72,12 @@ pub fn suspend_tui() {
 
 pub fn resume_tui() -> std::io::Result<()> {
     enable_raw_mode()?;
-    execute!(stdout(), EnterAlternateScreen, EnableFocusChange)
+    execute!(
+        stdout(),
+        EnterAlternateScreen,
+        EnableFocusChange,
+        EnableButtonMouse
+    )
 }
 
 /// Restores the terminal before the default hook prints, so a panic message
@@ -46,20 +85,11 @@ pub fn resume_tui() -> std::io::Result<()> {
 pub fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let _ = stdout().execute(DisableMouseCapture);
         let _ = disable_raw_mode();
         let _ = stdout().execute(LeaveAlternateScreen);
         default_hook(info);
     }));
-}
-
-/// Zooms/unzooms the tmux pane, so fullscreen Now Playing fills the window.
-/// No-op outside tmux.
-pub fn tmux_toggle_zoom() {
-    if std::env::var("TMUX").is_ok() {
-        let _ = std::process::Command::new("tmux")
-            .args(["resize-pane", "-Z"])
-            .status();
-    }
 }
 
 /// Whether the real terminal, possibly wrapped in tmux, is Ghostty.
@@ -126,4 +156,18 @@ pub fn detect_graphics_picker() -> Option<Picker> {
         }
     }
     Some(picker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::Command;
+
+    #[test]
+    fn mouse_capture_asks_for_buttons_drags_and_sgr_only() {
+        let mut out = String::new();
+        EnableButtonMouse.write_ansi(&mut out).unwrap();
+        assert_eq!(out, "\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+        assert!(!out.contains("1003"), "no any-motion (hover) tracking");
+    }
 }

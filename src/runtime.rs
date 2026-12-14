@@ -4,7 +4,7 @@
 
 use crate::config::{self, Config};
 use crate::covers::{fetch_cover, prefetch_next_track};
-use crate::input::{self, KeyCtx};
+use crate::input::{self, Clicks, KeyCtx};
 use crate::lyrics::pipeline::{LyricsPipeline, TrackMeta};
 use crate::lyrics::romanizer::Romanizer;
 use crate::lyrics::spicy::SpicyClient;
@@ -18,7 +18,7 @@ use crate::terminal::{
     TerminalGuard, detect_graphics_picker, install_panic_hook, resume_tui, suspend_tui,
 };
 use crate::{api, auth, paths, pins, ui};
-use crossterm::event::{self, Event, KeyCode};
+use crossterm::event::{self, Event, KeyCode, MouseEventKind};
 use image::DynamicImage;
 use librespot_metadata::audio::UniqueFields;
 use librespot_playback::player::PlayerEvent;
@@ -41,6 +41,26 @@ const LYRICS_DEBOUNCE: Duration = Duration::from_millis(250);
 /// The queue changes on its own (a track ends, another device skips), so it
 /// is refetched this often while it is on screen.
 const QUEUE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The queue is on screen on the Queue screen, and as "up next" in the panel
+/// anywhere else the panel shows (it shows no rows on Queue itself).
+fn queue_poll_needed(screen: Screen, panel_shown: bool) -> bool {
+    screen == Screen::Queue || panel_shown
+}
+
+/// Whether the queue is due a refetch: never fetched since the timer was
+/// reset, or fetched at least `QUEUE_POLL_INTERVAL` ago.
+fn queue_fetch_due(last: Option<Instant>) -> bool {
+    last.is_none_or(|t| t.elapsed() >= QUEUE_POLL_INTERVAL)
+}
+
+/// What a track change resets: the queue poll timer, so "up next" refetches
+/// on the next pass instead of up to `QUEUE_POLL_INTERVAL` later, and a held
+/// seek-bar drag, whose fraction was of the old track's length.
+fn reset_on_track_change(queue_last_fetched: &mut Option<Instant>, app: &mut AppState) {
+    *queue_last_fetched = None;
+    app.seek_drag = None;
+}
 
 const RECONNECT_INITIAL_BACKOFF: Duration = Duration::from_millis(500);
 const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(10);
@@ -482,6 +502,7 @@ impl Runtime {
     /// most one terminal event.
     fn run_session(&mut self, conn: &mut Connection) -> std::io::Result<LoopExit> {
         self.app.username = Some(conn.session.username());
+        let mut clicks = Clicks::default();
         loop {
             if conn.task.is_finished() {
                 log::warn!("Spirc task ended, the Connect session dropped; reconnecting");
@@ -516,24 +537,39 @@ impl Runtime {
                     self.images.sized_covers.clear();
                     self.images.big_lyrics.invalidate();
                 }
-                Event::Key(key) => {
+                // Mouse capture turns on any-motion tracking, so every cell
+                // the pointer crosses arrives here. No handler wants plain
+                // moves (no hover), so they never reach input.
+                Event::Mouse(m) if m.kind == MouseEventKind::Moved => {}
+                ev @ (Event::Key(_) | Event::Mouse(_)) => {
+                    // The registry from the last draw; borrowed apart from
+                    // `scroll`, then put back so the next draw rebuilds it.
+                    let hits = std::mem::take(&mut self.scroll.hits);
                     let mut ctx = KeyCtx {
                         app: &mut self.app,
                         svc: &self.svc,
                         spirc: &conn.spirc,
                         tracker: &self.tracker,
                         scroll: &mut self.scroll,
+                        hits: &hits,
+                        clicks: &mut clicks,
                         romanizer: &mut self.romanizer,
                         generation: self.generation,
                         confirm_quit: self.cfg.confirm_quit,
                         quit: false,
                         sign_out: false,
                     };
-                    input::handle_key(&mut ctx, key);
-                    if ctx.quit {
+                    match ev {
+                        Event::Key(key) => input::handle_key(&mut ctx, key),
+                        Event::Mouse(m) => input::handle_mouse(&mut ctx, m),
+                        _ => {}
+                    }
+                    let (quit, sign_out) = (ctx.quit, ctx.sign_out);
+                    self.scroll.hits = hits;
+                    if quit {
                         return Ok(LoopExit::Quit);
                     }
-                    if ctx.sign_out {
+                    if sign_out {
                         return Ok(LoopExit::SignOut);
                     }
                 }
@@ -566,6 +602,7 @@ impl Runtime {
                     self.app.repeat = RepeatMode::from_flags(*context, *track)
                 }
                 PlayerEvent::TrackChanged { audio_item } => {
+                    reset_on_track_change(&mut self.queue_last_fetched, &mut self.app);
                     self.on_track_changed(conn, audio_item);
                     track_changed = true;
                 }
@@ -733,17 +770,18 @@ impl Runtime {
     }
 
     fn poll_queue(&mut self) {
-        if *self.app.nav.top() != Screen::Queue {
+        let width = crossterm::terminal::size().map_or(0, |(w, _)| w);
+        let screen = *self.app.nav.top();
+        if !queue_poll_needed(
+            screen,
+            ui::panel_shown(width, self.app.panel_visible, screen),
+        ) {
             // Leaving the screen resets the timer, so returning fetches
             // immediately instead of waiting out the old interval.
             self.queue_last_fetched = None;
             return;
         }
-        if self
-            .queue_last_fetched
-            .is_none_or(|t| t.elapsed() >= QUEUE_POLL_INTERVAL)
-            && self.svc.client.is_some()
-        {
+        if queue_fetch_due(self.queue_last_fetched) && self.svc.client.is_some() {
             self.queue_last_fetched = Some(Instant::now());
             self.svc.refetch_queue();
         }
@@ -851,5 +889,32 @@ mod backoff_tests {
             !done
         });
         assert_eq!(attempts.count(), 5);
+    }
+}
+
+#[cfg(test)]
+mod queue_poll_tests {
+    use super::*;
+
+    #[test]
+    fn queue_polls_on_the_queue_screen_or_when_the_panel_shows() {
+        assert!(queue_poll_needed(Screen::Queue, false));
+        assert!(queue_poll_needed(Screen::Queue, true));
+        assert!(queue_poll_needed(Screen::Search, true));
+        assert!(!queue_poll_needed(Screen::Search, false));
+    }
+
+    #[test]
+    fn a_track_change_refetches_up_next_at_once() {
+        let mut app = AppState::new(false, Default::default(), Default::default(), 0);
+        let mut last = Some(Instant::now());
+        assert!(
+            !queue_fetch_due(last),
+            "just fetched: wait out the interval"
+        );
+        app.seek_drag = Some(0.4);
+        reset_on_track_change(&mut last, &mut app);
+        assert!(queue_fetch_due(last), "the next poll refetches");
+        assert_eq!(app.seek_drag, None, "a held drag was of the old track");
     }
 }

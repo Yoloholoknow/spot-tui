@@ -75,10 +75,13 @@ pub struct Config {
     /// (needs a graphics-capable terminal and a system font; otherwise the normal
     /// text is used). Set `big_lyrics = false` to always use plain text.
     pub big_lyrics: bool,
-    /// Lyric size in multiples of the terminal's text size: fullscreen, and the
-    /// compact Now Playing pane. Only used when `big_lyrics` is on.
-    pub lyrics_scale_fullscreen: f32,
+    /// Lyric size in multiples of the terminal's text size, the one size every
+    /// lyric line on Now Playing is drawn at. Only used when `big_lyrics` is on.
     pub lyrics_scale_compact: f32,
+    /// Removed setting (fullscreen mode is gone). Still accepted so an old
+    /// config loads; only read to warn that it is ignored. (The old short
+    /// `scale_fullscreen` needs no field: unknown keys are ignored.)
+    lyrics_scale_fullscreen: Option<f32>,
     /// Path to a `.ttf`/`.otf`/`.ttc` for big lyrics, tried before the system fonts.
     pub lyrics_font: Option<String>,
     /// Milliseconds the word-by-word highlight runs ahead of the playback position,
@@ -96,8 +99,8 @@ impl Default for Config {
             romanize_lyrics: false,
             media_controls: true,
             big_lyrics: true,
-            lyrics_scale_fullscreen: 2.5,
-            lyrics_scale_compact: 1.3,
+            lyrics_scale_compact: 2.0,
+            lyrics_scale_fullscreen: None,
             lyrics_font: None,
             word_sync_lead_ms: 120,
         }
@@ -105,6 +108,16 @@ impl Default for Config {
 }
 
 impl Config {
+    /// What to tell the user about settings that no longer do anything, if the
+    /// file sets one. Logged once by `load`.
+    pub fn deprecation_warning(&self) -> Option<String> {
+        self.lyrics_scale_fullscreen.map(|_| {
+            "config.toml: lyrics_scale_fullscreen is ignored (fullscreen mode was removed); \
+             lyrics use lyrics_scale_compact"
+                .to_string()
+        })
+    }
+
     /// The Spicy Lyrics key in effect (environment first, then the file).
     pub fn spicy_lyrics_key(&self) -> Option<ApiKey> {
         resolve_key(
@@ -131,10 +144,14 @@ pub fn load() -> Config {
     else {
         return Config::default();
     };
-    toml::from_str(&raw).unwrap_or_else(|e| {
+    let cfg = toml::from_str(&raw).unwrap_or_else(|e| {
         log::warn!("ignoring config.toml, it did not parse: {e}");
         Config::default()
-    })
+    });
+    if let Some(warning) = cfg.deprecation_warning() {
+        log::warn!("{warning}");
+    }
+    cfg
 }
 
 #[cfg(test)]
@@ -148,10 +165,9 @@ mod tests {
     }
 
     #[test]
-    fn big_lyrics_default_on_with_larger_fullscreen_than_compact() {
+    fn big_lyrics_default_on_and_larger_than_the_terminal_text() {
         let cfg: Config = toml::from_str("").unwrap();
         assert!(cfg.big_lyrics);
-        assert!(cfg.lyrics_scale_fullscreen > cfg.lyrics_scale_compact);
         assert!(cfg.lyrics_scale_compact > 1.0);
         assert!(cfg.lyrics_font.is_none());
     }
@@ -167,12 +183,38 @@ mod tests {
     #[test]
     fn big_lyrics_can_be_tuned_or_disabled() {
         let cfg: Config = toml::from_str(
-            "big_lyrics = false\nlyrics_scale_fullscreen = 4.0\nlyrics_font = \"/x.ttf\"",
+            "big_lyrics = false\nlyrics_scale_compact = 2.0\nlyrics_font = \"/x.ttf\"",
         )
         .unwrap();
         assert!(!cfg.big_lyrics);
-        assert_eq!(cfg.lyrics_scale_fullscreen, 4.0);
+        assert_eq!(cfg.lyrics_scale_compact, 2.0);
         assert_eq!(cfg.lyrics_font.as_deref(), Some("/x.ttf"));
+    }
+
+    #[test]
+    fn config_with_lyrics_scale_fullscreen_still_loads_with_one_warning() {
+        // Old configs: the removed setting is accepted, ignored, and reported.
+        let raw = "lyrics_scale_fullscreen = 4.0\nlyrics_scale_compact = 1.5";
+        let cfg: Config = toml::from_str(raw).expect(raw);
+        assert_eq!(cfg.lyrics_scale_compact, 1.5);
+        assert!(cfg.deprecation_warning().is_some());
+        let cfg: Config = toml::from_str("lyrics_scale_compact = 1.5").unwrap();
+        assert!(cfg.deprecation_warning().is_none());
+    }
+
+    #[test]
+    fn scale_fullscreen_is_an_unknown_key_and_is_ignored() {
+        // Not an alias any more: it loads like any unknown key, silently.
+        let raw = "scale_fullscreen = 4.0\nlyrics_scale_compact = 1.5";
+        let cfg: Config = toml::from_str(raw).expect(raw);
+        assert_eq!(cfg.lyrics_scale_compact, 1.5);
+        assert!(cfg.deprecation_warning().is_none());
+        // Both keys: no duplicate-field error, one warning.
+        let raw =
+            "scale_fullscreen = 4.0\nlyrics_scale_fullscreen = 4.0\nlyrics_scale_compact = 1.5";
+        let cfg: Config = toml::from_str(raw).expect(raw);
+        assert_eq!(cfg.lyrics_scale_compact, 1.5);
+        assert!(cfg.deprecation_warning().is_some());
     }
 
     #[test]

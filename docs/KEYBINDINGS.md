@@ -17,8 +17,9 @@ typed into, except where noted.
 | `s` | Cycle shuffle: off, shuffle, smart shuffle, off |
 | `r` | Cycle repeat: off, album/playlist, this song, off |
 | `t` | Toggle romanized lyrics |
-| `f` | Fullscreen Now Playing; jumps there from anywhere |
 | `l` | Go to Library |
+| `b` | Open / close the playlists drawer (focus moves into it) |
+| `\` | Show / hide the now-playing panel (it also hides under 110 columns and on Help) |
 | `/` | Go to Search (sidebar, Now Playing), or open a list's filter |
 | `Ctrl+P` | Quick jump: find any playlist, liked track, artist, album, device or screen by name, or choose **Sign out**. Works mid-query in Search; press again to close |
 | `c` | Create a playlist |
@@ -36,12 +37,13 @@ typed into, except where noted.
 | `Shift+L` | Like the playing track |
 | `v` / `Shift+V` | Open the playing track's album / artist |
 
-## Sidebar
+## Rail and playlists drawer
 
 | Key | Action |
 |-----|--------|
-| `↑` / `↓` | Move |
+| `↑` / `↓` | Move; moving past the rail's last entry opens the drawer |
 | `Enter` / `→` | Open |
+| `Esc` / `←` | Close the drawer (when open) |
 | `Shift+P` | Pin / unpin the selected playlist |
 
 ## Lists (Liked Songs, Saved Albums, Followed Artists, Your Playlists, Playlist Detail)
@@ -62,6 +64,7 @@ typed into, except where noted.
 |-----|--------|
 | `a` | Add to a playlist. The picker asks first if the playlist already has the track |
 | `q` | Add to the queue (not on the Queue screen) |
+| `Enter` | On Queue: skip ahead to the selected track (keeps the playlist/album context) |
 | `Shift+L` | Like. On Liked Songs it unlikes instead, and confirms |
 | `v` | Open the track's album. On Album Detail, the album's artist |
 | `Shift+V` | Open the track's artist |
@@ -96,9 +99,22 @@ when the track appears more than once.
 | `Enter` | Transfer playback to the selected device |
 | `Shift+R` | Refresh |
 
+## Library
+
+| Key | Action |
+|-----|--------|
+| `↑` / `↓` | Move through the four library entries and then your pinned playlists |
+| `Enter` / `→` | Open the entry or pinned playlist |
+
+Pinned playlists (pin with `Shift+P` in Your Playlists, Playlist Detail or the
+drawer) appear as rows under the four entries on the Library home.
+
 ## Search
 
-Every printable key goes to the query, so actions on a result use modifiers.
+Search shows tracks only. Its second column lists the selected track's artist
+and album; open one with a double-click, or from the keyboard with `Alt+→`
+(artist) and `Ctrl+→` (album). Every printable key goes to the query, so
+actions on a result use modifiers.
 
 | Key | Action |
 |-----|--------|
@@ -110,6 +126,24 @@ Every printable key goes to the query, so actions on a result use modifiers.
 | `Alt+↓` | Add to the queue |
 | `Ctrl+→` / `Alt+→` | Open the result's album / artist |
 | `Esc` | Back |
+
+## Mouse
+
+Mouse capture is on, so the terminal does not select text on a plain drag.
+Hold `Shift` (`Option` in macOS Terminal and iTerm2) while dragging to select.
+
+| Gesture | Action |
+|---------|--------|
+| Click | Select a row; press a button (rail icons, playlists drawer, play/pause, previous, next, and the like, shuffle and repeat toggles in the panel, or in the bottom bar when the panel is hidden) |
+| Double-click | Play or open the row, as `Enter` does; transfers playback on a device row; a panel "up next" row skips to that track |
+| Wheel | Move the cursor in the list under the pointer, as `↑` / `↓`; over the playlists drawer, its cursor; over Help, scroll it |
+| Click or drag | The seek bar seeks where you let go; the volume bar follows the drag |
+| Click (more) | A lyric line seeks to it; a sortable column header sorts (`o`); a list's title opens its filter (`/`); Search's query field takes your typing |
+| Overlays | A click outside closes one (No on a confirm), as `Esc` does; a confirm's and a prompt's border buttons act as their keys; in the playlist picker and quick jump a click selects a row and a double-click chooses it; a click in a prompt's text moves the cursor |
+
+A single click never plays or skips; only a double-click does. A button acts
+once on a double-click (a toggle is not pressed twice). Right-click does
+nothing.
 
 ## Overlays
 

@@ -203,6 +203,18 @@ pub fn play_liked_song(app: &mut AppState, spirc: &Spirc, track_uri: String) {
     app.nav.goto(Screen::NowPlaying);
 }
 
+/// Skips needed to reach `queue[row]`: it is the (row + 1)-th upcoming track.
+pub fn queue_row_skips(row: usize) -> usize {
+    row + 1
+}
+
+/// Plays `queue[row]` by skipping forward, so the context and modes are kept.
+pub fn skip_to_queue_row(spirc: &Spirc, row: usize) {
+    for _ in 0..queue_row_skips(row) {
+        let _ = spirc.next();
+    }
+}
+
 /// `s`: off -> on -> smart -> off.
 ///
 /// Only `shuffle` is set optimistically. The smart flag is read back from
@@ -239,6 +251,17 @@ pub fn cycle_repeat(app: &mut AppState, spirc: &Spirc) {
             app.status = Some((format!("repeat {}", next.status_label()), false));
         }
         Err(e) => app.status = Some((format!("couldn't change repeat: {e}"), true)),
+    }
+}
+
+#[cfg(test)]
+mod queue_skip_tests {
+    use super::*;
+
+    #[test]
+    fn queue_row_i_takes_i_plus_one_skips() {
+        assert_eq!(queue_row_skips(0), 1);
+        assert_eq!(queue_row_skips(3), 4);
     }
 }
 
@@ -414,7 +437,7 @@ mod carry_modes_tests {
     #[test]
     fn a_load_keeps_shuffle_on_instead_of_silently_resetting_it() {
         // librespot resets shuffle/repeat on every load unless told otherwise,
-        // which left the playbar lit while Spotify showed shuffle off.
+        // which left the bottom bar lit while Spotify showed shuffle off.
         assert_eq!(carried(true, RepeatMode::Off), (true, false, false));
     }
 

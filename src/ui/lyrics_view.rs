@@ -85,7 +85,7 @@ pub(super) fn current_playhead(app: &AppState) -> Option<f32> {
 
 pub(super) fn body_lines(app: &AppState) -> Vec<Line<'static>> {
     match &app.lyrics {
-        // `header()` and the playbar's idle text already say "press / to search", so
+        // `header()` and the bottom bar's idle text already say "press / to search", so
         // this says something specific to the lyrics area instead of repeating it.
         LyricsState::Idle => vec![Line::from("nothing playing yet")],
         // The app reconnects on its own with backoff, so this only reports that it is
@@ -105,10 +105,11 @@ pub(super) fn body_lines(app: &AppState) -> Vec<Line<'static>> {
                     .map(Line::from),
             )
             .collect(),
-        // Shows the whole sheet, like Spotify's own lyrics view; the hero renderers scroll
-        // the viewport to keep the current line visible (`center_current_line`). A blank
-        // line follows every real one for line height, so each real line occupies two
-        // rows and `current_body_line_row` doubles the current-line index.
+        // Shows the whole sheet, like Spotify's own lyrics view; Now Playing's stage
+        // (`render_stage_text`, or big lyrics) scrolls it to keep the current line at
+        // its middle. A blank line follows every real one for line height, so each
+        // real line occupies two rows and `current_body_line_row` doubles the
+        // current-line index.
         LyricsState::Synced(lines) => {
             if lines.is_empty() {
                 return vec![Line::from("no lyrics found")];
@@ -165,15 +166,17 @@ pub(super) fn body_lines(app: &AppState) -> Vec<Line<'static>> {
     }
 }
 
-/// A four-tier fade by distance from the current line. `DarkGray` alone is about
-/// 1.4:1 against a near-black background, unreadable when the whole sheet is
-/// shown. Shared by every `body_lines` caller so compact and fullscreen agree.
+/// A four-tier fade by distance from the current line, on the xterm grey ramp
+/// (index 232 + k is level 8 + 10k): neighbours about 62%, the next two 50%, and
+/// everything further about 40% of white -- dimmer with distance, never so dim
+/// that the sheet stops being readable. Indexed, like `ACCENT`, so it survives
+/// tmux-256color. Every lyric line is the same size; only colour separates them.
 pub(super) fn lyric_tier_color(distance: usize) -> Color {
     match distance {
         0 => ACCENT,
-        1 => Color::White,
-        2..=3 => Color::Gray,
-        _ => DIM,
+        1 => Color::Indexed(247),     // 158/255, ~62%
+        2..=3 => Color::Indexed(244), // 128/255, 50%
+        _ => Color::Indexed(242),     // 108/255, ~42%: the floor, not below 40%
     }
 }
 
@@ -283,209 +286,133 @@ pub(super) fn current_body_line_row(app: &AppState) -> Option<usize> {
     }
 }
 
-/// A line's on-screen height after `Paragraph`'s `Wrap`: 1 for a blank spacer,
-/// otherwise the same greedy wrap as `wrapped_line_count`. `Paragraph::scroll`
-/// counts wrapped rows, not logical lines, so a centring formula assuming one row
-/// per line drifts further off-centre with every earlier line that wraps.
-pub(super) fn line_row_height(line: &Line<'static>, width: u16) -> usize {
-    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    if text.trim().is_empty() {
-        1
+/// Greedy wrap of one styled line into rows no wider than `width` terminal
+/// columns, measured by display width so CJK text (two columns a character)
+/// never overruns. Breaks after spaces and wide characters, mid-word only when a
+/// word alone is too wide; spaces at a break are dropped. Each character keeps
+/// its span's style, so a swept line wraps with its colours. A blank line is one
+/// empty row, so spacers keep their height.
+pub(super) fn wrap_styled(line: &Line<'static>, width: u16) -> Vec<Line<'static>> {
+    use unicode_width::UnicodeWidthChar;
+    let chars: Vec<(char, Style)> = line
+        .spans
+        .iter()
+        .flat_map(|s| {
+            s.content
+                .chars()
+                .map(move |c| (c, line.style.patch(s.style)))
+        })
+        .collect();
+    let widths: Vec<usize> = chars.iter().map(|(c, _)| c.width().unwrap_or(0)).collect();
+    let max_w = usize::from(width).max(1);
+
+    let mut ranges = Vec::new();
+    let (mut start, mut used, mut last_break) = (0usize, 0usize, None::<usize>);
+    for i in 0..chars.len() {
+        let c = chars[i].0;
+        if used + widths[i] > max_w && i > start && c != ' ' {
+            let brk = last_break.filter(|&b| b > start).unwrap_or(i);
+            ranges.push((start, brk));
+            start = brk;
+            used = widths[start..i].iter().sum();
+            last_break = None;
+        }
+        used += widths[i];
+        if c == ' ' || widths[i] > 1 {
+            last_break = Some(i + 1);
+        }
+    }
+    if start < chars.len() {
+        ranges.push((start, chars.len()));
+    }
+
+    let rows: Vec<Line<'static>> = ranges
+        .into_iter()
+        .filter_map(|(from, to)| {
+            let from = from + chars[from..to].iter().position(|(c, _)| *c != ' ')?;
+            let to = from + chars[from..to].iter().rposition(|(c, _)| *c != ' ')? + 1;
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            let mut run = String::new();
+            let mut style = chars[from].1;
+            for &(c, s) in &chars[from..to] {
+                if s != style && !run.is_empty() {
+                    spans.push(Span::styled(std::mem::take(&mut run), style));
+                }
+                style = s;
+                run.push(c);
+            }
+            spans.push(Span::styled(run, style));
+            Some(Line::from(spans))
+        })
+        .collect();
+    if rows.is_empty() {
+        vec![Line::from("")]
     } else {
-        wrapped_line_count(&text, width) as usize
-    }
-}
-
-/// The current line's vertical middle in wrapped rows, shared by
-/// `center_current_line` (fullscreen) and `top_anchored_offset` (compact) so both
-/// stay wrap-aware.
-pub(super) fn anchor_row_of(lines: &[Line<'static>], current_row: usize, width: u16) -> usize {
-    let heights: Vec<usize> = lines.iter().map(|l| line_row_height(l, width)).collect();
-    let rows_before_current: usize = heights[..current_row.min(heights.len())].iter().sum();
-    let current_height = heights.get(current_row).copied().unwrap_or(1);
-    rows_before_current + current_height / 2
-}
-
-pub(super) fn total_row_height(lines: &[Line<'static>], width: u16) -> usize {
-    lines.iter().map(|l| line_row_height(l, width)).sum()
-}
-
-/// Pads `lines` with `viewport_height / 2` blank rows above and below and returns
-/// the scroll offset that puts the current line's middle at the viewport's middle,
-/// measured in wrapped rows. A plain clamped offset cannot centre near either end
-/// of the sheet (nothing to scroll into above line 0), so the first and last
-/// lines would sit pinned to the edge. Padding lets every line centre. Fullscreen
-/// only; the compact view uses `top_anchored_offset`.
-pub(super) fn center_current_line(
-    lines: Vec<Line<'static>>,
-    current_row: Option<usize>,
-    viewport_height: u16,
-    width: u16,
-) -> (Vec<Line<'static>>, u16) {
-    let Some(current_row) = current_row else {
-        // No current line: a short status message (loading, idle, instrumental, not
-        // found), not a sheet. It is vertically centred like real lyrics rather than
-        // pinned to the top edge.
-        let total_rows = total_row_height(&lines, width);
-        let pad_top = (viewport_height as usize).saturating_sub(total_rows) / 2;
-        let mut padded = Vec::with_capacity(lines.len() + pad_top);
-        padded.extend(std::iter::repeat_with(|| Line::from("")).take(pad_top));
-        padded.extend(lines);
-        return (padded, 0);
-    };
-    let anchor_row = anchor_row_of(&lines, current_row, width);
-    let total_rows = total_row_height(&lines, width);
-
-    let half = (viewport_height / 2) as usize;
-    let mut padded = Vec::with_capacity(lines.len() + half * 2);
-    padded.extend(std::iter::repeat_with(|| Line::from("")).take(half));
-    padded.extend(lines);
-    padded.extend(std::iter::repeat_with(|| Line::from("")).take(half));
-
-    let padded_total_rows = total_rows + half * 2;
-    let max_offset = padded_total_rows.saturating_sub(viewport_height as usize);
-    let offset = anchor_row.min(max_offset) as u16;
-    (padded, offset)
-}
-
-/// The compact view's lyrics scroll: keeps a couple of already-sung lines above
-/// the current one instead of centring it, since centring spends a large share of
-/// a small pane on blank padding and makes the text read smaller. Unlike the
-/// fullscreen view, settling at the top (song start) and bottom (song end) is
-/// ordinary scrolling, so nothing needs padding.
-pub(super) fn top_anchored_offset(
-    lines: &[Line<'static>],
-    current_row: Option<usize>,
-    viewport_height: u16,
-    width: u16,
-) -> u16 {
-    const TOP_MARGIN: usize = 2;
-    let Some(current_row) = current_row else {
-        return 0;
-    };
-    let anchor_row = anchor_row_of(lines, current_row, width);
-    let total_rows = total_row_height(lines, width);
-    let max_offset = total_rows.saturating_sub(viewport_height as usize);
-    anchor_row.saturating_sub(TOP_MARGIN).min(max_offset) as u16
-}
-
-#[cfg(test)]
-mod center_current_line_tests {
-    use super::*;
-
-    fn lines(n: usize) -> Vec<Line<'static>> {
-        (0..n).map(|i| Line::from(i.to_string())).collect()
-    }
-
-    fn line_text(l: &Line<'static>) -> String {
-        l.spans.iter().map(|s| s.content.as_ref()).collect()
-    }
-
-    #[test]
-    fn no_current_row_vertically_centers_a_short_status_message() {
-        // 10-row viewport, 5-row message -- pad_top = (10 - 5) / 2 = 2.
-        let (out, offset) = center_current_line(lines(5), None, 10, 80);
-        assert_eq!(out.len(), 2 + 5);
-        assert_eq!(offset, 0);
-        assert_eq!(line_text(&out[0]), "");
-        assert_eq!(line_text(&out[2]), "0");
-    }
-
-    #[test]
-    fn no_current_row_with_a_message_taller_than_the_viewport_pads_nothing() {
-        let (out, offset) = center_current_line(lines(20), None, 10, 80);
-        assert_eq!(out.len(), 20);
-        assert_eq!(offset, 0);
-    }
-
-    #[test]
-    fn the_very_first_line_still_centers_via_top_padding() {
-        // viewport 10, half = 5 -- 5 blank rows padded above line 0 means
-        // scrolling 0 rows still puts line 0 at screen row 5, dead center.
-        let (out, offset) = center_current_line(lines(40), Some(0), 10, 80);
-        assert_eq!(offset, 0);
-        assert_eq!(out.len(), 40 + 5 + 5);
-        assert_eq!(out[5].spans[0].content.as_ref(), "0");
-    }
-
-    #[test]
-    fn the_very_last_line_still_centers_via_bottom_padding() {
-        let (out, offset) = center_current_line(lines(40), Some(39), 10, 80);
-        // padded index of line 39 is 5 (top pad) + 39 = 44; centering
-        // needs it at screen row 5, so offset = 44 - 5 = 39.
-        assert_eq!(offset, 39);
-        let screen_row = 44 - offset as usize;
-        assert_eq!(screen_row, 5);
-        assert_eq!(out[44].spans[0].content.as_ref(), "39");
-    }
-
-    #[test]
-    fn a_middle_line_centers_at_the_viewport_midpoint() {
-        // padded index of line 20 is 5 (top pad) + 20 = 25; offset 20
-        // puts it at screen row 5, dead center of a 10-row viewport.
-        let (_, offset) = center_current_line(lines(40), Some(20), 10, 80);
-        assert_eq!(offset, 20);
-        assert_eq!(25 - offset as usize, 5);
-    }
-
-    #[test]
-    fn a_wrapped_earlier_line_does_not_push_the_current_line_off_center() {
-        // "one two three four five" greedy-wraps to 3 rows at width 10.
-        // A Line-count-based offset (the old bug) would put line 1's
-        // anchor at row 1; the real wrapped anchor is row 3 (after the
-        // 3 wrapped rows line 0 actually consumes).
-        let lines = vec![Line::from("one two three four five"), Line::from("current")];
-        let (_, offset) = center_current_line(lines, Some(1), 10, 10);
-        assert_eq!(offset, 3);
-    }
-
-    #[test]
-    fn a_current_line_that_itself_wraps_anchors_at_its_own_middle() {
-        // "current line" (12 chars) wraps to 2 rows against width 6;
-        // anchoring at its top row (old behavior) would sit it half a
-        // row high of true center -- anchor should land mid-way through
-        // its own wrapped block instead.
-        let lines = vec![Line::from("current line")];
-        let (_, offset) = center_current_line(lines, Some(0), 10, 6);
-        // current_height = wrapped_line_count("current line", 6) = 2;
-        // anchor_row = 0 + 2/2 = 1.
-        assert_eq!(offset, 1);
+        rows
     }
 }
 
 #[cfg(test)]
-mod top_anchored_offset_tests {
+mod wrap_styled_tests {
     use super::*;
 
-    fn lines(n: usize) -> Vec<Line<'static>> {
-        (0..n).map(|i| Line::from(i.to_string())).collect()
+    fn texts(rows: &[Line<'static>]) -> Vec<String> {
+        rows.iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
     }
 
     #[test]
-    fn no_current_row_is_zero() {
-        assert_eq!(top_anchored_offset(&lines(5), None, 10, 80), 0);
+    fn fits_on_one_row() {
+        assert_eq!(
+            texts(&wrap_styled(&Line::from("hello there"), 20)),
+            ["hello there"]
+        );
     }
 
     #[test]
-    fn a_song_s_opening_line_stays_pinned_to_the_actual_top() {
-        // No padding, no forced centering -- current row 0 needs no
-        // scroll at all, unlike `center_current_line`'s offset 0 which
-        // only reads as centered because of the padding it adds.
-        assert_eq!(top_anchored_offset(&lines(40), Some(0), 10, 80), 0);
+    fn wraps_at_spaces_and_drops_them() {
+        assert_eq!(
+            texts(&wrap_styled(&Line::from("aaaa bbbb cccc"), 9)),
+            ["aaaa bbbb", "cccc"]
+        );
     }
 
     #[test]
-    fn a_middle_line_keeps_a_small_margin_of_context_above_it() {
-        // anchor_row = 20; margin 2 -- offset settles 2 rows short of
-        // the current line, not at the viewport's vertical middle.
-        assert_eq!(top_anchored_offset(&lines(40), Some(20), 10, 80), 18);
+    fn an_overlong_word_is_split() {
+        assert_eq!(
+            texts(&wrap_styled(&Line::from("abcdefgh"), 3)),
+            ["abc", "def", "gh"]
+        );
     }
 
     #[test]
-    fn near_the_end_clamps_to_the_real_bottom_not_past_it() {
-        // total 40, viewport 10 -- max_offset 30. anchor_row 39 minus
-        // margin 2 = 37, clamped down to 30 (ordinary scroll-to-end).
-        assert_eq!(top_anchored_offset(&lines(40), Some(39), 10, 80), 30);
+    fn wide_text_wraps_by_display_width() {
+        let rows = wrap_styled(&Line::from("\u{591c}\u{306b}\u{99c6}\u{3051}\u{308b}"), 4);
+        assert_eq!(
+            texts(&rows),
+            ["\u{591c}\u{306b}", "\u{99c6}\u{3051}", "\u{308b}"]
+        );
+        assert!(rows.iter().all(|r| r.width() <= 4));
+    }
+
+    #[test]
+    fn styles_follow_their_characters_across_rows() {
+        let line = Line::from(vec![
+            Span::styled("sung ", Style::default().fg(ACCENT)),
+            Span::styled("not yet", Style::default().fg(Color::White)),
+        ]);
+        let rows = wrap_styled(&line, 8);
+        assert_eq!(texts(&rows), ["sung not", "yet"]);
+        assert_eq!(rows[0].spans[0].style.fg, Some(ACCENT));
+        assert_eq!(rows[0].spans[1].style.fg, Some(Color::White));
+        assert_eq!(rows[1].spans[0].style.fg, Some(Color::White));
+    }
+
+    #[test]
+    fn a_blank_line_is_one_empty_row() {
+        assert_eq!(texts(&wrap_styled(&Line::from(""), 10)), [""]);
+        assert_eq!(texts(&wrap_styled(&Line::from("   "), 10)), [""]);
     }
 }
 

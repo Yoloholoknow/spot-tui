@@ -4182,6 +4182,7 @@ dependencies = [
  "tokio",
  "toml",
  "unicode-normalization",
+ "unicode-width",
  "ureq 2.12.1",
  "wana_kana",
 ]

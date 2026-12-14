@@ -79,8 +79,8 @@ pub struct Config {
     /// lyric line on Now Playing is drawn at. Only used when `big_lyrics` is on.
     pub lyrics_scale_compact: f32,
     /// Removed setting (fullscreen mode is gone). Still accepted so an old
-    /// config loads; only read to warn that it is ignored.
-    #[serde(alias = "scale_fullscreen")]
+    /// config loads; only read to warn that it is ignored. (The old short
+    /// `scale_fullscreen` needs no field: unknown keys are ignored.)
     lyrics_scale_fullscreen: Option<f32>,
     /// Path to a `.ttf`/`.otf`/`.ttc` for big lyrics, tried before the system fonts.
     pub lyrics_font: Option<String>,
@@ -192,19 +192,29 @@ mod tests {
     }
 
     #[test]
-    fn config_with_scale_fullscreen_still_loads() {
-        // Old configs: the removed setting is accepted (under either spelling),
-        // ignored, and reported once.
-        for raw in [
-            "lyrics_scale_fullscreen = 4.0\nlyrics_scale_compact = 1.5",
-            "scale_fullscreen = 4.0\nlyrics_scale_compact = 1.5",
-        ] {
-            let cfg: Config = toml::from_str(raw).expect(raw);
-            assert_eq!(cfg.lyrics_scale_compact, 1.5);
-            assert!(cfg.deprecation_warning().is_some(), "{raw}");
-        }
+    fn config_with_lyrics_scale_fullscreen_still_loads_with_one_warning() {
+        // Old configs: the removed setting is accepted, ignored, and reported.
+        let raw = "lyrics_scale_fullscreen = 4.0\nlyrics_scale_compact = 1.5";
+        let cfg: Config = toml::from_str(raw).expect(raw);
+        assert_eq!(cfg.lyrics_scale_compact, 1.5);
+        assert!(cfg.deprecation_warning().is_some());
         let cfg: Config = toml::from_str("lyrics_scale_compact = 1.5").unwrap();
         assert!(cfg.deprecation_warning().is_none());
+    }
+
+    #[test]
+    fn scale_fullscreen_is_an_unknown_key_and_is_ignored() {
+        // Not an alias any more: it loads like any unknown key, silently.
+        let raw = "scale_fullscreen = 4.0\nlyrics_scale_compact = 1.5";
+        let cfg: Config = toml::from_str(raw).expect(raw);
+        assert_eq!(cfg.lyrics_scale_compact, 1.5);
+        assert!(cfg.deprecation_warning().is_none());
+        // Both keys: no duplicate-field error, one warning.
+        let raw =
+            "scale_fullscreen = 4.0\nlyrics_scale_fullscreen = 4.0\nlyrics_scale_compact = 1.5";
+        let cfg: Config = toml::from_str(raw).expect(raw);
+        assert_eq!(cfg.lyrics_scale_compact, 1.5);
+        assert!(cfg.deprecation_warning().is_some());
     }
 
     #[test]

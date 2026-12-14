@@ -48,6 +48,20 @@ fn queue_poll_needed(screen: Screen, panel_shown: bool) -> bool {
     screen == Screen::Queue || panel_shown
 }
 
+/// Whether the queue is due a refetch: never fetched since the timer was
+/// reset, or fetched at least `QUEUE_POLL_INTERVAL` ago.
+fn queue_fetch_due(last: Option<Instant>) -> bool {
+    last.is_none_or(|t| t.elapsed() >= QUEUE_POLL_INTERVAL)
+}
+
+/// What a track change resets: the queue poll timer, so "up next" refetches
+/// on the next pass instead of up to `QUEUE_POLL_INTERVAL` later, and a held
+/// seek-bar drag, whose fraction was of the old track's length.
+fn reset_on_track_change(queue_last_fetched: &mut Option<Instant>, app: &mut AppState) {
+    *queue_last_fetched = None;
+    app.seek_drag = None;
+}
+
 const RECONNECT_INITIAL_BACKOFF: Duration = Duration::from_millis(500);
 const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(10);
 
@@ -588,6 +602,7 @@ impl Runtime {
                     self.app.repeat = RepeatMode::from_flags(*context, *track)
                 }
                 PlayerEvent::TrackChanged { audio_item } => {
+                    reset_on_track_change(&mut self.queue_last_fetched, &mut self.app);
                     self.on_track_changed(conn, audio_item);
                     track_changed = true;
                 }
@@ -766,11 +781,7 @@ impl Runtime {
             self.queue_last_fetched = None;
             return;
         }
-        if self
-            .queue_last_fetched
-            .is_none_or(|t| t.elapsed() >= QUEUE_POLL_INTERVAL)
-            && self.svc.client.is_some()
-        {
+        if queue_fetch_due(self.queue_last_fetched) && self.svc.client.is_some() {
             self.queue_last_fetched = Some(Instant::now());
             self.svc.refetch_queue();
         }
@@ -891,5 +902,19 @@ mod queue_poll_tests {
         assert!(queue_poll_needed(Screen::Queue, true));
         assert!(queue_poll_needed(Screen::Search, true));
         assert!(!queue_poll_needed(Screen::Search, false));
+    }
+
+    #[test]
+    fn a_track_change_refetches_up_next_at_once() {
+        let mut app = AppState::new(false, Default::default(), Default::default(), 0);
+        let mut last = Some(Instant::now());
+        assert!(
+            !queue_fetch_due(last),
+            "just fetched: wait out the interval"
+        );
+        app.seek_drag = Some(0.4);
+        reset_on_track_change(&mut last, &mut app);
+        assert!(queue_fetch_due(last), "the next poll refetches");
+        assert_eq!(app.seek_drag, None, "a held drag was of the old track");
     }
 }

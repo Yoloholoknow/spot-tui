@@ -99,9 +99,22 @@ when the track appears more than once.
 | `Enter` | Transfer playback to the selected device |
 | `Shift+R` | Refresh |
 
+## Library
+
+| Key | Action |
+|-----|--------|
+| `↑` / `↓` | Move through the four library entries and then your pinned playlists |
+| `Enter` / `→` | Open the entry or pinned playlist |
+
+Pinned playlists (pin with `Shift+P` in Your Playlists, Playlist Detail or the
+drawer) appear as rows under the four entries on the Library home.
+
 ## Search
 
-Every printable key goes to the query, so actions on a result use modifiers.
+Search shows tracks only. Its second column lists the selected track's artist
+and album; open one with a double-click, or from the keyboard with `Alt+→`
+(artist) and `Ctrl+→` (album). Every printable key goes to the query, so
+actions on a result use modifiers.
 
 | Key | Action |
 |-----|--------|
@@ -113,6 +126,23 @@ Every printable key goes to the query, so actions on a result use modifiers.
 | `Alt+↓` | Add to the queue |
 | `Ctrl+→` / `Alt+→` | Open the result's album / artist |
 | `Esc` | Back |
+
+## Mouse
+
+Mouse capture is on, so the terminal does not select text on a plain drag.
+Hold `Shift` (`Option` in macOS Terminal and iTerm2) while dragging to select.
+
+| Gesture | Action |
+|---------|--------|
+| Click | Select a row; press a button (rail icons, playlists drawer, play/pause, previous, next, like, shuffle, repeat, panel toggles) |
+| Double-click | Play or open the row, as `Enter` does; transfers playback on a device row |
+| Wheel | Move the cursor in the list under the pointer, as `↑` / `↓` |
+| Click or drag | The seek bar seeks where you let go; the volume bar follows the drag |
+| Click (more) | A lyric line seeks to it; a sortable column header sorts (`o`); a list's title opens its filter (`/`); a panel queue row skips to it; Search's query field takes your typing |
+| Overlays | A click outside closes one (No on a confirm), as `Esc` does; a confirm's and a prompt's border buttons act as their keys; in the playlist picker and quick jump a click selects a row and a double-click chooses it; a click in a prompt's text moves the cursor |
+
+A single click never plays or skips; only a double-click does. Right-click does
+nothing.
 
 ## Overlays
 

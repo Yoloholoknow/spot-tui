@@ -437,7 +437,7 @@ mod carry_modes_tests {
     #[test]
     fn a_load_keeps_shuffle_on_instead_of_silently_resetting_it() {
         // librespot resets shuffle/repeat on every load unless told otherwise,
-        // which left the playbar lit while Spotify showed shuffle off.
+        // which left the bottom bar lit while Spotify showed shuffle off.
         assert_eq!(carried(true, RepeatMode::Off), (true, false, false));
     }
 

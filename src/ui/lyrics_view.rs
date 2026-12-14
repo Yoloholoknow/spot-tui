@@ -85,7 +85,7 @@ pub(super) fn current_playhead(app: &AppState) -> Option<f32> {
 
 pub(super) fn body_lines(app: &AppState) -> Vec<Line<'static>> {
     match &app.lyrics {
-        // `header()` and the playbar's idle text already say "press / to search", so
+        // `header()` and the bottom bar's idle text already say "press / to search", so
         // this says something specific to the lyrics area instead of repeating it.
         LyricsState::Idle => vec![Line::from("nothing playing yet")],
         // The app reconnects on its own with backoff, so this only reports that it is

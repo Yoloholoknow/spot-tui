@@ -40,6 +40,7 @@ src/
     mod.rs             routing and the keys that work everywhere
     common.rs          keys shared by (almost) every screen
     overlays.rs        confirm, prompt, picker and quick-jump handlers
+    mouse.rs           gesture classification and dispatch
     sidebar.rs, search.rs, now_playing.rs, library.rs, playlist_detail.rs, browse.rs
     lists.rs, tracks.rs  behaviour shared across screens
 
@@ -49,6 +50,10 @@ src/
 
   ui/                rendering (ratatui). Reads state, never changes it.
     mod.rs             render(), ScrollState, ImageState
+    shell.rs           geometry: shell_areas, panel_shown
+    rail.rs, panel.rs, bottom.rs   icon rail + drawer, now-playing panel, bottom bar
+    table.rs, hero.rs, list.rs     screen templates: table, hero header, large list
+    hit.rs             Action, ListId, Hits: the per-frame click registry
     screens.rs, now_playing.rs, lyrics_view.rs, art.rs, playbar.rs,
     overlays.rs, help.rs, theme.rs
 
@@ -66,6 +71,35 @@ vendor/              patched librespot crates (see VENDORING.md)
 Dependencies point one way: `ui` and `input` read `state`; `input` calls
 `services` and `player`; `runtime` owns everything and wires them together.
 `state` depends on nothing but data types, which is what makes it testable.
+
+## UI structure
+
+`ui::render` splits the terminal with `shell::shell_areas` into the icon
+**rail** (with the playlists drawer on top of the main area when open), the
+**main** area, an optional now-playing **panel**, and the **bottom** bar plus a
+hint row. `panel_shown` decides whether the panel exists: the user toggle
+(`\`) is on, the screen is not Help, and the terminal is at least 110 columns
+wide. The drawer is toggled with `b`.
+
+Main screens are drawn from three templates: **table** (`table.rs`: Liked Songs,
+Saved Albums, Followed Artists, Your Playlists, Queue and the detail screens'
+track tables), **hero** (`hero.rs`: the cover, title and buttons above the
+tables of Playlist, Album and Artist Detail) and **list** (`list.rs`: Library
+home, Devices and Search's columns).
+
+Rendering stays read-only over `AppState`, but every frame each renderer also
+registers click targets into `ScrollState::hits` (a `Hits` registry of rect ->
+`Action`; later registrations win). The registry is cleared at the start of each
+frame, so it always matches what is on screen.
+
+Mouse events go through `input::mouse`: `classify` turns raw events into
+gestures (click, double-click, wheel, drag), `handle_mouse` resolves the cell
+against the last frame's `Hits` and dispatches. Row targets go through `row_op`
+(click selects, double-click activates, wheel moves the cursor; right-click does
+nothing). While an overlay is open, only overlay targets are live and a click
+outside dismisses it, so nothing leaks to the screen underneath. The test
+`every_screen_registers_at_least_one_action` in `ui/mod.rs` guards that each
+`Screen` registers targets.
 
 ## Threading and data flow
 
@@ -120,7 +154,7 @@ is animating) for one terminal event.
 3. `Tab` and `Ctrl+P`.
 4. Global letters (`s`, `r`, `t`, `Shift+Q`), unless a text field is being typed
    into.
-5. The focused pane's handler (sidebar, or the screen on top of the stack).
+5. The focused pane's handler (rail/drawer, or the screen on top of the stack).
    Each returns whether it consumed the key.
 6. If not, `common::handle` takes the keys shared by nearly every screen.
 

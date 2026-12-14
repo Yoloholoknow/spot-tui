@@ -538,6 +538,60 @@ mod shell_render_tests {
         }
     }
 
+    /// Fails to compile when a `Screen` variant is added without updating
+    /// `SCREENS`, so the coverage tests below cannot silently skip it.
+    fn screen_index(screen: Screen) -> usize {
+        match screen {
+            Screen::NowPlaying => 0,
+            Screen::Search => 1,
+            Screen::Library => 2,
+            Screen::LikedSongs => 3,
+            Screen::SavedAlbums => 4,
+            Screen::FollowedArtists => 5,
+            Screen::YourPlaylists => 6,
+            Screen::PlaylistDetail => 7,
+            Screen::Help => 8,
+            Screen::Queue => 9,
+            Screen::Devices => 10,
+            Screen::ArtistDetail => 11,
+            Screen::AlbumDetail => 12,
+        }
+    }
+
+    /// An app on `screen`, loaded where an earlier fixture exists.
+    fn loaded_app(screen: Screen) -> AppState {
+        if TABLE_SCREENS.contains(&screen) {
+            ready_app(screen).0
+        } else {
+            let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+            app.nav.goto(screen);
+            app
+        }
+    }
+
+    #[test]
+    fn every_screen_registers_at_least_one_action() {
+        for (i, screen) in SCREENS.into_iter().enumerate() {
+            assert_eq!(screen_index(screen), i, "SCREENS order");
+            let app = loaded_app(screen);
+            let hits = frame_hits(160, 40, &app);
+            assert!(
+                any_hit(&hits, 160, 40, |_| true),
+                "{screen:?} registered no actions"
+            );
+        }
+    }
+
+    #[test]
+    fn every_loaded_screen_renders_at_small_sizes_without_panicking() {
+        for screen in SCREENS {
+            let app = loaded_app(screen);
+            for (w, h) in [(80, 24), (40, 10), (1, 1)] {
+                frame_hits(w, h, &app);
+            }
+        }
+    }
+
     #[test]
     fn hits_are_rebuilt_each_frame_not_accumulated() {
         let app = AppState::new(false, HashSet::new(), HashSet::new(), 0);

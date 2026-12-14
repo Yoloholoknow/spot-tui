@@ -10,7 +10,7 @@ to any other device.
 ## Features
 
 - **Playback:** play, pause, skip, seek, volume and mute; shuffle (including smart
-  shuffle) and repeat; the playbar always shows their state. Shuffle and repeat
+  shuffle) and repeat; the bottom bar always shows their state. Shuffle and repeat
   survive loading a new playlist or album.
 - **Lyrics:** a full-sheet view that follows the song, with word-by-word
   highlighting where the source provides it. Sources are tried in order: Spicy
@@ -25,6 +25,11 @@ to any other device.
   reorder (move mode), and pin. Like, follow and save from anywhere.
 - **Search** with actions on results, and **quick jump** (`Ctrl+P`) to find any
   playlist, track, artist, album, device or screen by name, or to sign out.
+- **Layout and mouse:** an icon rail with a playlists drawer (`b`), a now-playing
+  panel (`\`) and a bottom bar. Click selects, double-click
+  plays or opens, the wheel scrolls, and the seek and volume bars drag. Hold Shift
+  (Option in macOS Terminal and iTerm2) to select text. See
+  [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md#mouse).
 - **Resilience:** reconnects with backoff when the session drops (sleep, Wi-Fi).
 
 ## Requirements

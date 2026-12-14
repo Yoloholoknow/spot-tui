@@ -198,6 +198,12 @@ fn render_transport(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Re
 /// The hint row. A mutation's result, then Playlist Detail's move mode, take
 /// it over before the screen's key hints.
 fn render_hint(frame: &mut Frame, app: &AppState, area: Rect, hint: &str) {
+    // One column in, matching the transport row above.
+    let area = Rect {
+        x: area.x.saturating_add(1),
+        width: area.width.saturating_sub(1),
+        ..area
+    };
     if area.is_empty() {
         return;
     }

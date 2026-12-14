@@ -5,8 +5,6 @@ use super::hit::{Action, Hits};
 use super::*;
 use crate::state::{Fetch, RepeatMode, ShuffleMode};
 
-/// Upcoming queue rows shown under the toggles.
-const QUEUE_ROWS: usize = 4;
 /// Each toggle's click target, wider than its one-column glyph.
 pub(super) const TOGGLE_W: u16 = 3;
 
@@ -49,11 +47,14 @@ pub(super) fn render_panel(
     area: Rect,
     cover_only: bool,
 ) {
-    let inner = Rect {
-        x: area.x.saturating_add(1),
-        width: area.width.saturating_sub(2),
-        ..area
-    };
+    // A dim rule down the left edge and along the top, continuing the main
+    // area's top rule, so the panel reads as its own column.
+    let block = Block::default()
+        .borders(Borders::LEFT | Borders::TOP)
+        .border_style(Style::default().fg(DIM))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
     if inner.is_empty() {
         return;
     }
@@ -148,7 +149,7 @@ pub(super) fn render_panel(
         row(y),
     );
     y += 1;
-    for (i, t) in summary.queue.iter().take(QUEUE_ROWS).enumerate() {
+    for (i, t) in summary.queue.iter().enumerate() {
         if y >= bottom {
             break;
         }
@@ -225,12 +226,16 @@ mod tests {
     fn panel_lists_next_queue_rows_and_registers_playqueuerow() {
         let (hits, text) = draw(34, 40, &app(6), false);
         let acts = actions(&hits, 34, 40);
-        for i in 0..4 {
+        for i in 0..6 {
             assert!(acts.contains(&Action::PlayQueueRow(i)), "row {i}");
             assert!(text.contains(&format!("Song {i}")), "text {i}");
         }
-        assert!(!acts.contains(&Action::PlayQueueRow(4)), "capped at 4");
-        assert!(!text.contains("Song 4"));
+        // Rows stop where the height does: a short panel shows fewer.
+        let (short_hits, short_text) = draw(34, 24, &app(30), false);
+        let short = actions(&short_hits, 34, 24);
+        assert!(short.contains(&Action::PlayQueueRow(0)));
+        assert!(!short.contains(&Action::PlayQueueRow(29)));
+        assert!(!short_text.contains("Song 29"));
         for a in [
             Action::ToggleLike,
             Action::ToggleShuffle,

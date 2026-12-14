@@ -68,6 +68,13 @@ pub(super) fn render_rail(frame: &mut Frame, app: &AppState, hits: &mut Hits, ar
         .border_style(focus_border_style(focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    // One row down, so the first entry lines up with the main area's content
+    // (which starts under its top rule) instead of with the rule.
+    let inner = Rect {
+        y: inner.y.saturating_add(1),
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
     if inner.is_empty() {
         return;
     }

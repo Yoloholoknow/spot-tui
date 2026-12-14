@@ -26,11 +26,12 @@ use self::big_lyrics::render_big_lyrics;
 use self::bottom::*;
 use self::help::*;
 use self::hero::*;
-pub use self::hit::{Action, HeroButton, Hits, ListId, SEARCH_LINKS, SEARCH_TRACKS};
+pub use self::hit::{Action, HeroButton, Hits, ListId, OverlayAction, SEARCH_LINKS, SEARCH_TRACKS};
 use self::list::*;
 pub use self::lyrics_view::word_sweep_active;
 use self::lyrics_view::*;
 use self::now_playing::*;
+pub use self::overlays::prompt_cursor_for_column;
 use self::overlays::*;
 use self::panel::*;
 use self::playbar::*;
@@ -301,6 +302,7 @@ pub fn render(
         app,
         &mut scroll.playlist_picker,
         &mut scroll.quick_jump,
+        &mut scroll.hits,
     );
 }
 
@@ -322,21 +324,24 @@ fn hint_text(app: &AppState) -> String {
 }
 
 /// Draws the active overlay, if any, over everything else this frame, so it is
-/// called last.
+/// called last. Its targets are registered last too, so they sit on top of
+/// everything the frame registered before; its backdrop covers the whole
+/// frame, so no click reaches the screen underneath.
 pub fn render_overlays(
     frame: &mut Frame,
     app: &AppState,
     picker_list_state: &mut ListState,
     quick_jump_list_state: &mut ListState,
+    hits: &mut Hits,
 ) {
     if let Some(confirm) = &app.pending_confirm {
-        render_confirm_overlay(frame, confirm);
+        render_confirm_overlay(frame, hits, confirm);
     } else if let Some(prompt) = &app.text_prompt {
-        render_text_prompt_overlay(frame, prompt);
+        render_text_prompt_overlay(frame, hits, prompt);
     } else if let Some(picker) = &app.playlist_picker {
-        render_playlist_picker_overlay(frame, app, picker, picker_list_state);
+        render_playlist_picker_overlay(frame, app, hits, picker, picker_list_state);
     } else if let Some(qj) = &app.quick_jump {
-        render_quick_jump_overlay(frame, app, qj, quick_jump_list_state);
+        render_quick_jump_overlay(frame, app, hits, qj, quick_jump_list_state);
     }
 }
 

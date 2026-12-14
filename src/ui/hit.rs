@@ -5,7 +5,9 @@ use crate::state::Screen;
 use ratatui::layout::Rect;
 
 /// What a click on a registered rect does. `SeekTo`/`SetVolume` are
-/// registered with a placeholder fraction; `Hits::resolve` fills in the real one.
+/// registered with a placeholder fraction, and the text prompt's
+/// `PromptCursor` with a placeholder column; `Hits::resolve` fills in the real
+/// one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Goto(Screen),
@@ -34,7 +36,7 @@ pub enum Action {
     OpenPlaylist(String),
     /// A hero header button (Playlist, Album, Artist detail).
     Hero(HeroButton),
-    #[allow(dead_code)]
+    /// A target of the open overlay. While one is open, input honours only these.
     Overlay(OverlayAction),
     /// Swallows a click (e.g. the drawer's empty space) without acting.
     None,
@@ -75,11 +77,27 @@ pub const SEARCH_TRACKS: ListId = ListId::Search(0);
 /// The selected search result's artist (row 0) and album (row 1).
 pub const SEARCH_LINKS: ListId = ListId::Search(1);
 
-/// Placeholder; the real variants arrive in Task 10.
-#[allow(dead_code)]
+/// A click target inside an overlay. Each is a key on that overlay: the
+/// backdrop (`Dismiss`) is Esc, and on a confirm it is `n`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OverlayAction {
+    /// Anywhere outside the overlay's box.
     Dismiss,
+    /// The confirm's `y`.
+    ConfirmYes,
+    /// The confirm's `n`.
+    ConfirmNo,
+    /// The text prompt's Enter.
+    PromptOk,
+    /// The text prompt's Esc.
+    PromptCancel,
+    /// A display column of the text prompt's field, counted from its first
+    /// cell; `Hits::resolve` fills it in.
+    PromptCursor(usize),
+    /// A row of the playlist picker, as an index into what it shows.
+    PickRow(usize),
+    /// A row of the quick-jump palette, as an index into what it shows.
+    JumpRow(usize),
 }
 
 /// Rects registered this frame; later registrations sit on top.
@@ -111,6 +129,9 @@ impl Hits {
         Some(match action {
             Action::SeekTo(_) => Action::SeekTo(frac()),
             Action::SetVolume(_) => Action::SetVolume(frac()),
+            Action::Overlay(OverlayAction::PromptCursor(_)) => Action::Overlay(
+                OverlayAction::PromptCursor(usize::from(x.saturating_sub(rect.x))),
+            ),
             other => other.clone(),
         })
     }
@@ -164,6 +185,19 @@ mod tests {
         h.add(Rect::new(0, 0, 4, 4), Action::Prev);
         h.clear();
         assert_eq!(h.at(1, 1), None);
+    }
+
+    #[test]
+    fn resolve_fills_in_the_prompt_column() {
+        let mut h = Hits::default();
+        h.add(
+            Rect::new(10, 3, 20, 1),
+            Action::Overlay(OverlayAction::PromptCursor(0)),
+        );
+        assert_eq!(
+            h.resolve(14, 3),
+            Some(Action::Overlay(OverlayAction::PromptCursor(4)))
+        );
     }
 
     #[test]

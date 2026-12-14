@@ -1,10 +1,13 @@
 //! Mouse handling: classify raw crossterm events into gestures, resolve the
 //! cell under the pointer against the last frame's hit registry, and dispatch.
 
-use super::{KeyCtx, common, go_to_screen, now_playing, screen_key, sidebar};
+use super::{KeyCtx, common, go_to_screen, now_playing, overlay_key, screen_key, sidebar};
 use crate::player::{cycle_repeat, cycle_shuffle, seek_target_ms, skip_to_queue_row};
 use crate::state::{AppState, Fetch, Focus, ListFilter, LyricsState, Screen};
-use crate::ui::{Action, HeroButton, ListId, SEARCH_LINKS, SEARCH_TRACKS};
+use crate::ui::{
+    Action, HeroButton, ListId, OverlayAction, SEARCH_LINKS, SEARCH_TRACKS,
+    prompt_cursor_for_column,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
 
@@ -26,6 +29,10 @@ pub enum Gesture {
 #[derive(Debug, Default)]
 pub struct Clicks {
     last: Option<(u16, u16, Instant)>,
+    /// The last press was taken by an overlay. A click that closes an overlay
+    /// (outside it, or Yes) leaves the screen underneath on the next frame,
+    /// so the second half of that double click must not act there.
+    overlay_owned: bool,
 }
 
 impl Clicks {
@@ -43,6 +50,7 @@ impl Clicks {
                     Some(Gesture::Double)
                 } else {
                     self.last = Some((ev.column, ev.row, now));
+                    self.overlay_owned = false;
                     Some(Gesture::Click)
                 }
             }
@@ -54,6 +62,16 @@ impl Clicks {
             _ => None,
         }
     }
+
+    /// Marks the press just classified as taken by an overlay.
+    pub fn own_by_overlay(&mut self) {
+        self.overlay_owned = true;
+    }
+
+    /// Whether the press before this one was an overlay's, clearing the mark.
+    pub fn take_overlay_owned(&mut self) -> bool {
+        std::mem::take(&mut self.overlay_owned)
+    }
 }
 
 pub fn handle_mouse(ctx: &mut KeyCtx<'_>, ev: MouseEvent) {
@@ -62,16 +80,28 @@ pub fn handle_mouse(ctx: &mut KeyCtx<'_>, ev: MouseEvent) {
 }
 
 fn route_mouse(ctx: &mut KeyCtx<'_>, ev: MouseEvent) {
-    // Overlays own the keyboard while open; until they register their own
-    // targets (Task 10), the mouse must not reach the screen behind them.
-    if overlay_open(ctx.app) {
-        ctx.app.seek_drag = None;
-        return;
-    }
     let Some(gesture) = ctx.clicks.classify(&ev, Instant::now()) else {
         return;
     };
     let action = ctx.hits.resolve(ev.column, ev.row);
+    // An open overlay takes every gesture, as it takes every key: only its
+    // own targets act, and nothing reaches the screen behind it.
+    if overlay_open(ctx.app) {
+        ctx.app.seek_drag = None;
+        if matches!(gesture, Gesture::Click | Gesture::Double) {
+            ctx.clicks.own_by_overlay();
+        }
+        if let Some(op) = overlay_op(action.as_ref(), gesture, ctx.app) {
+            ctx.app.status = None;
+            if let Some(code) = overlay_state_op(ctx.app, op) {
+                overlay_key(ctx, KeyEvent::from(code));
+            }
+        }
+        return;
+    }
+    if gesture == Gesture::Double && ctx.clicks.take_overlay_owned() {
+        return;
+    }
     match seek_step(ctx.app, action.as_ref(), gesture) {
         SeekStep::Seek(f) => seek_to(ctx, f),
         SeekStep::Held => {}
@@ -143,10 +173,140 @@ fn seek_step(app: &mut AppState, action: Option<&Action>, gesture: Gesture) -> S
 }
 
 fn overlay_open(app: &AppState) -> bool {
-    app.pending_confirm.is_some()
-        || app.text_prompt.is_some()
-        || app.playlist_picker.is_some()
-        || app.quick_jump.is_some()
+    open_overlay(app).is_some()
+}
+
+/// The four overlays, one open at a time as far as input is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Overlay {
+    Confirm,
+    Prompt,
+    Picker,
+    QuickJump,
+}
+
+/// The overlay that gets input: the same order `overlay_key` hands keys out
+/// and `render_overlays` draws in.
+fn open_overlay(app: &AppState) -> Option<Overlay> {
+    if app.pending_confirm.is_some() {
+        Some(Overlay::Confirm)
+    } else if app.text_prompt.is_some() {
+        Some(Overlay::Prompt)
+    } else if app.playlist_picker.is_some() {
+        Some(Overlay::Picker)
+    } else if app.quick_jump.is_some() {
+        Some(Overlay::QuickJump)
+    } else {
+        None
+    }
+}
+
+/// What a gesture on an overlay target does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverlayOp {
+    /// Press this key on the open overlay, through its own key handler.
+    Key(KeyCode),
+    /// Move the picker's or palette's cursor to this row.
+    SelectRow(usize),
+    /// Move the cursor to this row, then press Enter.
+    ActivateRow(usize),
+    /// Put the prompt's text cursor at this char index.
+    PlaceCursor(usize),
+}
+
+/// The overlay operation for `gesture` on `action`, or `None` when it does
+/// nothing. Only a target of the overlay that is open acts; anything else
+/// (the screen's own targets, another overlay's left over from an earlier
+/// frame) is ignored. A click or double click presses a button; on a row a
+/// click selects and a double click activates, as on a table; the wheel over
+/// a row moves the cursor as Up/Down do. Rows are checked against what the
+/// overlay shows now, so a stale or out-of-range row, or a list that is
+/// loading or empty, does nothing.
+fn overlay_op(action: Option<&Action>, gesture: Gesture, app: &AppState) -> Option<OverlayOp> {
+    let Some(Action::Overlay(action)) = action else {
+        return None;
+    };
+    let overlay = open_overlay(app)?;
+    let row_len = |row: usize| match (overlay, action) {
+        (Overlay::Picker, OverlayAction::PickRow(_)) => {
+            Some(app.picker_display().len()).filter(|&len| row < len)
+        }
+        (Overlay::QuickJump, OverlayAction::JumpRow(_)) => {
+            Some(app.quick_jump_matches().len()).filter(|&len| row < len)
+        }
+        _ => None,
+    };
+    match (gesture, action) {
+        (
+            Gesture::ScrollUp | Gesture::ScrollDown,
+            OverlayAction::PickRow(i) | OverlayAction::JumpRow(i),
+        ) => {
+            row_len(*i)?;
+            Some(OverlayOp::Key(if gesture == Gesture::ScrollUp {
+                KeyCode::Up
+            } else {
+                KeyCode::Down
+            }))
+        }
+        (Gesture::Click | Gesture::Double, _) => {
+            use OverlayAction as A;
+            Some(match (overlay, action) {
+                // A click outside a confirm is No, never Yes.
+                (Overlay::Confirm, A::Dismiss | A::ConfirmNo) => OverlayOp::Key(KeyCode::Char('n')),
+                (Overlay::Confirm, A::ConfirmYes) => OverlayOp::Key(KeyCode::Char('y')),
+                (_, A::Dismiss) => OverlayOp::Key(KeyCode::Esc),
+                (Overlay::Prompt, A::PromptOk) => OverlayOp::Key(KeyCode::Enter),
+                (Overlay::Prompt, A::PromptCancel) => OverlayOp::Key(KeyCode::Esc),
+                (Overlay::Prompt, A::PromptCursor(col)) => {
+                    let prompt = app.text_prompt.as_ref()?;
+                    OverlayOp::PlaceCursor(prompt_cursor_for_column(
+                        &prompt.query,
+                        prompt.cursor,
+                        *col,
+                    ))
+                }
+                (_, A::PickRow(i) | A::JumpRow(i)) => {
+                    row_len(*i)?;
+                    if gesture == Gesture::Click {
+                        OverlayOp::SelectRow(*i)
+                    } else {
+                        OverlayOp::ActivateRow(*i)
+                    }
+                }
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Applies the state half of `op` to the open overlay and returns the key it
+/// then presses, if any, for `overlay_key` to hand to that overlay's handler.
+fn overlay_state_op(app: &mut AppState, op: OverlayOp) -> Option<KeyCode> {
+    let select = |app: &mut AppState, row: usize| {
+        if let Some(picker) = &mut app.playlist_picker {
+            picker.selected = row;
+        } else if let Some(qj) = &mut app.quick_jump {
+            qj.selected = row;
+        }
+    };
+    match op {
+        OverlayOp::Key(code) => Some(code),
+        OverlayOp::SelectRow(row) => {
+            select(app, row);
+            None
+        }
+        OverlayOp::ActivateRow(row) => {
+            select(app, row);
+            Some(KeyCode::Enter)
+        }
+        OverlayOp::PlaceCursor(index) => {
+            if let Some(prompt) = &mut app.text_prompt {
+                prompt.cursor = index.min(prompt.query.chars().count());
+            }
+            None
+        }
+    }
 }
 
 /// Applies `action` for `gesture`, through the same player calls and state
@@ -1023,6 +1183,292 @@ mod tests {
         app.nav.goto(Screen::Library);
         assert!(!select_row(&mut app, SEARCH_TRACKS, 0), "off screen");
         assert_eq!(search_link_key(&app, 0), None);
+    }
+
+    // ---- Overlays (Task 10) ----
+
+    use crate::state::{
+        ConfirmAction, PendingConfirm, PlaylistPicker, QuickJump, QuickJumpKind, TextPrompt,
+        TextPromptAction,
+    };
+    use crate::ui::{Hits, OverlayAction};
+
+    /// The hit registry of one whole frame of `app` at `w`x`h`.
+    fn frame_hits(w: u16, h: u16, app: &AppState) -> Hits {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut scroll = crate::ui::ScrollState::default();
+        let mut images = crate::ui::ImageState::default();
+        terminal
+            .draw(|f| crate::ui::render(f, app, &mut scroll, &mut images))
+            .unwrap();
+        scroll.hits
+    }
+
+    /// The first cell (row by row) whose registered action is `want`.
+    fn cell_of(hits: &Hits, w: u16, h: u16, want: &Action) -> Option<(u16, u16)> {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .find(|&(x, y)| hits.at(x, y) == Some(want))
+    }
+
+    fn overlay(a: OverlayAction) -> Action {
+        Action::Overlay(a)
+    }
+
+    fn confirm_app() -> AppState {
+        let mut app = app();
+        app.pending_confirm = Some(PendingConfirm {
+            message: "Quit spot-tui? y/n".into(),
+            action: ConfirmAction::Quit,
+        });
+        app
+    }
+
+    fn picker_app() -> AppState {
+        let mut app = app();
+        app.library.playlists = Fetch::Ready((0..4).map(playlist).collect());
+        app.playlist_picker = Some(PlaylistPicker {
+            track_uri: "spotify:track:t".into(),
+            selected: 0,
+            filter: ListFilter::default(),
+        });
+        app
+    }
+
+    fn quick_jump_app() -> AppState {
+        let mut app = app();
+        app.quick_jump = Some(QuickJump {
+            filter: ListFilter::default(),
+            selected: 0,
+        });
+        app
+    }
+
+    fn prompt_app(initial: &str) -> AppState {
+        let mut app = app();
+        app.text_prompt = Some(TextPrompt::new(
+            "New playlist name",
+            initial,
+            TextPromptAction::CreatePlaylist,
+        ));
+        app
+    }
+
+    #[test]
+    fn click_outside_confirm_is_no() {
+        let app = confirm_app();
+        for (w, h) in [(160, 40), (80, 24)] {
+            let hits = frame_hits(w, h, &app);
+            // The top-left corner is well outside the centred box.
+            let outside = hits.resolve(0, 0);
+            assert_eq!(outside, Some(overlay(OverlayAction::Dismiss)), "{w}x{h}");
+            let no = overlay(OverlayAction::ConfirmNo);
+            assert!(cell_of(&hits, w, h, &no).is_some(), "No button {w}x{h}");
+            let yes = overlay(OverlayAction::ConfirmYes);
+            assert!(cell_of(&hits, w, h, &yes).is_some(), "Yes button {w}x{h}");
+            for g in [Gesture::Click, Gesture::Double] {
+                let op = overlay_op(outside.as_ref(), g, &app);
+                assert_eq!(op, overlay_op(Some(&no), g, &app), "outside is No");
+                assert_eq!(op, Some(OverlayOp::Key(KeyCode::Char('n'))));
+                assert_eq!(
+                    overlay_op(Some(&yes), g, &app),
+                    Some(OverlayOp::Key(KeyCode::Char('y')))
+                );
+            }
+        }
+        // The wheel, a right click or a drag never answers a confirm.
+        for g in [
+            Gesture::ScrollUp,
+            Gesture::ScrollDown,
+            Gesture::Right,
+            Gesture::Drag,
+            Gesture::Release,
+        ] {
+            let dismiss = overlay(OverlayAction::Dismiss);
+            assert_eq!(overlay_op(Some(&dismiss), g, &app), None, "{g:?}");
+            let yes = overlay(OverlayAction::ConfirmYes);
+            assert_eq!(overlay_op(Some(&yes), g, &app), None, "{g:?}");
+        }
+    }
+
+    #[test]
+    fn click_on_rail_while_overlay_open_does_nothing() {
+        for app in [
+            confirm_app(),
+            picker_app(),
+            quick_jump_app(),
+            prompt_app("x"),
+        ] {
+            let hits = frame_hits(160, 40, &app);
+            // The rail's cell is covered by the backdrop: at most a dismiss.
+            assert_eq!(hits.at(1, 4), Some(&overlay(OverlayAction::Dismiss)));
+            assert_eq!(hits.at(2, 38), Some(&overlay(OverlayAction::Dismiss)));
+            // Whatever a stale registry says, nothing but an overlay target acts.
+            for action in [
+                Action::Goto(Screen::Queue),
+                Action::Next,
+                Action::PlayPause,
+                Action::SetVolume(0.5),
+                Action::Select {
+                    list: ListId::Liked,
+                    row: 0,
+                },
+                Action::OpenDrawer,
+                Action::None,
+            ] {
+                for g in [
+                    Gesture::Click,
+                    Gesture::Double,
+                    Gesture::ScrollDown,
+                    Gesture::Drag,
+                ] {
+                    assert_eq!(overlay_op(Some(&action), g, &app), None, "{action:?} {g:?}");
+                }
+            }
+            assert_eq!(overlay_op(None, Gesture::Click, &app), None);
+        }
+        // Another overlay's target, left over from an earlier frame, is inert.
+        let app = picker_app();
+        for stale in [
+            OverlayAction::ConfirmYes,
+            OverlayAction::PromptOk,
+            OverlayAction::PromptCursor(0),
+            OverlayAction::JumpRow(0),
+        ] {
+            assert_eq!(
+                overlay_op(Some(&overlay(stale.clone())), Gesture::Click, &app),
+                None,
+                "{stale:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn click_picker_row_adds_that_playlist() {
+        let mut app = picker_app();
+        let hits = frame_hits(80, 24, &app);
+        let row = overlay(OverlayAction::PickRow(2));
+        let (x, y) = cell_of(&hits, 80, 24, &row).expect("row 2 is clickable");
+        let action = hits.resolve(x, y);
+        // A click selects only.
+        let op = overlay_op(action.as_ref(), Gesture::Click, &app);
+        assert_eq!(op, Some(OverlayOp::SelectRow(2)));
+        assert_eq!(overlay_state_op(&mut app, op.unwrap()), None);
+        assert_eq!(app.playlist_picker.as_ref().unwrap().selected, 2);
+        // A double click selects, then presses Enter: the picker's own add.
+        let op = overlay_op(action.as_ref(), Gesture::Double, &app);
+        assert_eq!(op, Some(OverlayOp::ActivateRow(2)));
+        app.playlist_picker.as_mut().unwrap().selected = 0;
+        assert_eq!(
+            overlay_state_op(&mut app, op.unwrap()),
+            Some(KeyCode::Enter)
+        );
+        let want = app.picker_display()[2].1.uri.clone();
+        assert_eq!(
+            super::super::overlays::picker_choice(&app).map(|(uri, _)| uri),
+            Some(want)
+        );
+        // The wheel moves the cursor as Up/Down do.
+        assert_eq!(
+            overlay_op(action.as_ref(), Gesture::ScrollDown, &app),
+            Some(OverlayOp::Key(KeyCode::Down))
+        );
+        // Out of range, or the list not ready: inert.
+        let far = overlay(OverlayAction::PickRow(4));
+        assert_eq!(overlay_op(Some(&far), Gesture::Double, &app), None);
+        app.library.playlists = Fetch::Loading;
+        assert_eq!(overlay_op(action.as_ref(), Gesture::Click, &app), None);
+        assert_eq!(overlay_op(action.as_ref(), Gesture::ScrollDown, &app), None);
+        let hits = frame_hits(80, 24, &app);
+        assert_eq!(
+            cell_of(&hits, 80, 24, &overlay(OverlayAction::PickRow(0))),
+            None
+        );
+    }
+
+    #[test]
+    fn click_quick_jump_row_jumps() {
+        let mut app = quick_jump_app();
+        let hits = frame_hits(80, 24, &app);
+        let row = overlay(OverlayAction::JumpRow(3));
+        let (x, y) = cell_of(&hits, 80, 24, &row).expect("row 3 is clickable");
+        let action = hits.resolve(x, y);
+        assert_eq!(
+            overlay_op(action.as_ref(), Gesture::Click, &app),
+            Some(OverlayOp::SelectRow(3))
+        );
+        let op = overlay_op(action.as_ref(), Gesture::Double, &app).unwrap();
+        assert_eq!(op, OverlayOp::ActivateRow(3));
+        assert_eq!(overlay_state_op(&mut app, op), Some(KeyCode::Enter));
+        assert_eq!(app.quick_jump.as_ref().unwrap().selected, 3);
+        // Row 3 of the empty-query palette is "[Go] Liked Songs".
+        assert!(matches!(
+            super::super::overlays::quick_jump_choice(&app),
+            Some(QuickJumpKind::Screen(Screen::LikedSongs))
+        ));
+        let len = app.quick_jump_matches().len();
+        let past = overlay(OverlayAction::JumpRow(len));
+        assert_eq!(overlay_op(Some(&past), Gesture::Click, &app), None);
+        // Outside the palette dismisses it, as Esc does.
+        assert_eq!(
+            overlay_op(Some(&overlay(OverlayAction::Dismiss)), Gesture::Click, &app),
+            Some(OverlayOp::Key(KeyCode::Esc))
+        );
+    }
+
+    #[test]
+    fn click_in_prompt_field_places_the_cursor() {
+        let mut app = prompt_app("hello");
+        let hits = frame_hits(80, 24, &app);
+        let (x, y) = (0..80)
+            .flat_map(|x| (0..24).map(move |y| (x, y)))
+            .find(|&(x, y)| {
+                matches!(
+                    hits.at(x, y),
+                    Some(Action::Overlay(OverlayAction::PromptCursor(_)))
+                )
+            })
+            .expect("the field is clickable");
+        // The leftmost field cell is column 0; two to its right is column 2.
+        assert_eq!(
+            hits.resolve(x + 2, y),
+            Some(overlay(OverlayAction::PromptCursor(2)))
+        );
+        let op = overlay_op(hits.resolve(x + 2, y).as_ref(), Gesture::Click, &app).unwrap();
+        assert_eq!(op, OverlayOp::PlaceCursor(2));
+        assert_eq!(overlay_state_op(&mut app, op), None);
+        assert_eq!(app.text_prompt.as_ref().unwrap().cursor, 2);
+        // Past the end of the text: the end.
+        let op = overlay_op(hits.resolve(x + 30, y).as_ref(), Gesture::Click, &app).unwrap();
+        overlay_state_op(&mut app, op);
+        assert_eq!(app.text_prompt.as_ref().unwrap().cursor, 5);
+        // OK and Cancel are Enter and Esc.
+        for (button, key) in [
+            (OverlayAction::PromptOk, KeyCode::Enter),
+            (OverlayAction::PromptCancel, KeyCode::Esc),
+        ] {
+            let a = overlay(button);
+            assert!(cell_of(&hits, 80, 24, &a).is_some(), "{a:?}");
+            assert_eq!(
+                overlay_op(Some(&a), Gesture::Click, &app),
+                Some(OverlayOp::Key(key))
+            );
+        }
+    }
+
+    #[test]
+    fn a_double_click_that_closed_an_overlay_does_not_reach_the_screen() {
+        let mut k = Clicks::default();
+        let t = Instant::now();
+        assert_eq!(k.classify(&left(5, 5), t), Some(Gesture::Click));
+        k.own_by_overlay();
+        let second = k.classify(&left(5, 5), t + Duration::from_millis(100));
+        assert_eq!(second, Some(Gesture::Double));
+        assert!(k.take_overlay_owned(), "the second half is swallowed");
+        // A fresh click is the screen's again.
+        k.classify(&left(5, 5), t + Duration::from_secs(2));
+        assert!(!k.take_overlay_owned());
     }
 
     #[test]

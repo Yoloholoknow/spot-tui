@@ -117,21 +117,8 @@ fn route_key(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
     }
 
     // Overlays are checked before everything, `Tab` included, so none of
-    // them leaks a key to the screen underneath. Confirm gates hardest.
-    if ctx.app.pending_confirm.is_some() {
-        overlays::handle_confirm(ctx, key.code);
-        return;
-    }
-    if ctx.app.text_prompt.is_some() {
-        overlays::handle_text_prompt(ctx, key.code);
-        return;
-    }
-    if ctx.app.playlist_picker.is_some() {
-        overlays::handle_picker(ctx, key.code);
-        return;
-    }
-    if ctx.app.quick_jump.is_some() {
-        overlays::handle_quick_jump(ctx, key);
+    // them leaks a key to the screen underneath.
+    if overlay_key(ctx, key) {
         return;
     }
 
@@ -190,6 +177,25 @@ fn route_key(ctx: &mut KeyCtx<'_>, key: KeyEvent) {
     if !consumed {
         common::handle(ctx, key);
     }
+}
+
+/// Hands `key` to the open overlay's handler, if one is open, and returns
+/// whether one was. Confirm gates hardest, then the prompt, the picker and
+/// quick jump: the order they are drawn in, so the one on show gets the key.
+/// The mouse presses overlay keys through this too.
+fn overlay_key(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
+    if ctx.app.pending_confirm.is_some() {
+        overlays::handle_confirm(ctx, key.code);
+    } else if ctx.app.text_prompt.is_some() {
+        overlays::handle_text_prompt(ctx, key.code);
+    } else if ctx.app.playlist_picker.is_some() {
+        overlays::handle_picker(ctx, key.code);
+    } else if ctx.app.quick_jump.is_some() {
+        overlays::handle_quick_jump(ctx, key);
+    } else {
+        return false;
+    }
+    true
 }
 
 /// The handler of the screen on top of the stack, as if it had focus. The

@@ -95,7 +95,7 @@ pub(super) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "overlays",
-                "a click outside closes one, as Esc does (No on a confirm); the buttons in its border are its keys (y / n, Enter / Esc); in a list a click selects and a double-click chooses; a click in a prompt's text moves the cursor there",
+                "a click outside closes one, as Esc does (No on a confirm); a confirm's and a prompt's border buttons are clickable, as their keys (y / n, Enter / Esc); in a list a click selects and a double-click chooses; a click in a prompt's text moves the cursor there",
             ),
             (
                 "b / \\",

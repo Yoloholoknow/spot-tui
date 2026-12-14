@@ -31,7 +31,8 @@ pub struct Clicks {
     last: Option<(u16, u16, Instant)>,
     /// The last press was taken by an overlay. A click that closes an overlay
     /// (outside it, or Yes) leaves the screen underneath on the next frame,
-    /// so the second half of that double click must not act there.
+    /// so the rest of that press (a drag, the release, the second half of a
+    /// double click) must not act there.
     overlay_owned: bool,
 }
 
@@ -68,9 +69,17 @@ impl Clicks {
         self.overlay_owned = true;
     }
 
-    /// Whether the press before this one was an overlay's, clearing the mark.
-    pub fn take_overlay_owned(&mut self) -> bool {
-        std::mem::take(&mut self.overlay_owned)
+    /// Whether `gesture`, arriving with no overlay open, belongs to a press
+    /// an overlay took (one that closed it) and must not reach the screen.
+    /// The whole press is the overlay's: its drags (the mark is kept), and its
+    /// release or second click (the mark is cleared). A fresh click clears it
+    /// in `classify`, so a lost release cannot leave it set.
+    pub fn swallow_after_overlay(&mut self, gesture: Gesture) -> bool {
+        match gesture {
+            Gesture::Drag => self.overlay_owned,
+            Gesture::Release | Gesture::Double => std::mem::take(&mut self.overlay_owned),
+            _ => false,
+        }
     }
 }
 
@@ -99,7 +108,7 @@ fn route_mouse(ctx: &mut KeyCtx<'_>, ev: MouseEvent) {
         }
         return;
     }
-    if gesture == Gesture::Double && ctx.clicks.take_overlay_owned() {
+    if ctx.clicks.swallow_after_overlay(gesture) {
         return;
     }
     match seek_step(ctx.app, action.as_ref(), gesture) {
@@ -1465,10 +1474,121 @@ mod tests {
         k.own_by_overlay();
         let second = k.classify(&left(5, 5), t + Duration::from_millis(100));
         assert_eq!(second, Some(Gesture::Double));
-        assert!(k.take_overlay_owned(), "the second half is swallowed");
+        assert!(
+            k.swallow_after_overlay(Gesture::Double),
+            "the second half is swallowed"
+        );
         // A fresh click is the screen's again.
-        k.classify(&left(5, 5), t + Duration::from_secs(2));
-        assert!(!k.take_overlay_owned());
+        let fresh = k.classify(&left(5, 5), t + Duration::from_secs(2)).unwrap();
+        assert!(!k.swallow_after_overlay(fresh));
+    }
+
+    /// Runs `gestures` (none of them with an overlay open) the way the
+    /// non-overlay branch of `route_mouse` does, after a dismissing click
+    /// was taken by an overlay. Returns the seek steps and the actions that
+    /// would reach `dispatch`.
+    fn after_dismiss(
+        app: &mut AppState,
+        k: &mut Clicks,
+        gestures: &[(Gesture, Action)],
+    ) -> (Vec<SeekStep>, Vec<Action>) {
+        let (mut steps, mut dispatched) = (Vec::new(), Vec::new());
+        for (g, action) in gestures {
+            if k.swallow_after_overlay(*g) {
+                continue;
+            }
+            match seek_step(app, Some(action), *g) {
+                SeekStep::Pass => dispatched.push(action.clone()),
+                step => steps.push(step),
+            }
+        }
+        (steps, dispatched)
+    }
+
+    fn dismissing_click(k: &mut Clicks) {
+        let t = Instant::now();
+        assert_eq!(k.classify(&left(60, 38), t), Some(Gesture::Click));
+        k.own_by_overlay();
+    }
+
+    #[test]
+    fn a_dismissing_press_dragged_over_the_volume_bar_changes_nothing() {
+        let mut app = app();
+        let mut k = Clicks::default();
+        dismissing_click(&mut k);
+        let vol = |f| (Gesture::Drag, Action::SetVolume(f));
+        let (steps, dispatched) = after_dismiss(
+            &mut app,
+            &mut k,
+            &[
+                vol(0.2),
+                vol(0.4),
+                vol(0.6),
+                (Gesture::Release, Action::SetVolume(0.6)),
+            ],
+        );
+        assert!(steps.is_empty(), "{steps:?}");
+        assert!(dispatched.is_empty(), "no volume change: {dispatched:?}");
+    }
+
+    #[test]
+    fn a_dismissing_press_dragged_over_the_seek_bar_does_not_seek() {
+        let mut app = app();
+        let mut k = Clicks::default();
+        dismissing_click(&mut k);
+        let (steps, dispatched) = after_dismiss(
+            &mut app,
+            &mut k,
+            &[
+                (Gesture::Drag, Action::SeekTo(0.3)),
+                (Gesture::Drag, Action::SeekTo(0.5)),
+                (Gesture::Release, Action::SeekTo(0.5)),
+            ],
+        );
+        assert!(steps.is_empty(), "no seek: {steps:?}");
+        assert!(dispatched.is_empty());
+        assert_eq!(app.seek_drag, None, "no thumb left held");
+    }
+
+    #[test]
+    fn the_next_fresh_press_after_a_dismiss_works() {
+        let mut app = app();
+        let mut k = Clicks::default();
+        dismissing_click(&mut k);
+        after_dismiss(
+            &mut app,
+            &mut k,
+            &[
+                (Gesture::Drag, Action::SeekTo(0.3)),
+                (Gesture::Release, Action::SeekTo(0.3)),
+            ],
+        );
+        // A fresh press on the seek bar, elsewhere and later.
+        let t = Instant::now() + Duration::from_secs(1);
+        let g = k.classify(&left(40, 38), t).unwrap();
+        let (steps, _) = after_dismiss(&mut app, &mut k, &[(g, Action::SeekTo(0.7))]);
+        assert_eq!(steps, vec![SeekStep::Seek(0.7)]);
+        // And a drag on the volume bar reaches dispatch.
+        let g = k.classify(&left(70, 38), t).unwrap();
+        let (_, dispatched) = after_dismiss(
+            &mut app,
+            &mut k,
+            &[
+                (g, Action::SetVolume(0.2)),
+                (Gesture::Drag, Action::SetVolume(0.4)),
+            ],
+        );
+        assert_eq!(
+            dispatched,
+            vec![Action::SetVolume(0.2), Action::SetVolume(0.4)]
+        );
+        // A lost Release cannot leave the mark stuck: the next press clears it.
+        dismissing_click(&mut k);
+        let g = k
+            .classify(&left(10, 10), Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert!(!k.swallow_after_overlay(g));
+        assert!(!k.swallow_after_overlay(Gesture::Drag));
     }
 
     #[test]

@@ -79,7 +79,7 @@ pub(super) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "double-click",
-                "play or open the row, as Enter does: play a track, open a playlist, album or artist, transfer playback to a device",
+                "play or open the row, as Enter does: play a track, open a playlist, album or artist, transfer playback to a device, skip to a panel queue row; a single click never plays or skips",
             ),
             (
                 "wheel",
@@ -91,7 +91,7 @@ pub(super) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "click (more)",
-                "a lyric line seeks to it; a sortable column header sorts (o); a list's title opens its filter (/); a panel queue row skips to it; Search's query field takes your typing",
+                "a lyric line seeks to it; a sortable column header sorts (o); a list's title opens its filter (/); Search's query field takes your typing",
             ),
             (
                 "overlays",

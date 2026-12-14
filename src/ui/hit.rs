@@ -118,17 +118,17 @@ impl Hits {
     /// The action under `(x, y)`, with a bar's `SeekTo`/`SetVolume` fraction
     /// filled in from where in the registered rect the point falls.
     ///
-    /// The fraction is `(x - left) / width`, so the left edge is 0.0 and the
-    /// middle column of an even-width bar is exactly 0.5.
+    /// A seek fraction is `(x - left) / width`, so the left edge is 0.0 and
+    /// the middle column of an even-width bar is exactly 0.5. A volume
+    /// fraction is `(x - left) / (width - 1)`, so the last cell is 1.0: full
+    /// volume is reachable, and clicking the thumb at full volume keeps it.
     pub fn resolve(&self, x: u16, y: u16) -> Option<Action> {
         let (rect, action) = self.entry_at(x, y)?;
-        let frac = || {
-            let off = f32::from(x.saturating_sub(rect.x));
-            (off / f32::from(rect.width.max(1))).clamp(0.0, 1.0)
-        };
+        let off = f32::from(x.saturating_sub(rect.x));
+        let frac = |span: u16| (off / f32::from(span.max(1))).clamp(0.0, 1.0);
         Some(match action {
-            Action::SeekTo(_) => Action::SeekTo(frac()),
-            Action::SetVolume(_) => Action::SetVolume(frac()),
+            Action::SeekTo(_) => Action::SeekTo(frac(rect.width)),
+            Action::SetVolume(_) => Action::SetVolume(frac(rect.width.saturating_sub(1))),
             Action::Overlay(OverlayAction::PromptCursor(_)) => Action::Overlay(
                 OverlayAction::PromptCursor(usize::from(x.saturating_sub(rect.x))),
             ),
@@ -212,5 +212,30 @@ mod tests {
         h.add(Rect::new(3, 3, 0, 5), Action::ToggleLike);
         h.add(Rect::new(3, 3, 5, 0), Action::ToggleLike);
         assert_eq!(h.at(3, 3), None);
+    }
+
+    #[test]
+    fn the_volume_bar_reaches_both_ends() {
+        let mut h = Hits::default();
+        h.add(Rect::new(10, 0, 11, 1), Action::SetVolume(0.0));
+        assert_eq!(h.resolve(10, 0), Some(Action::SetVolume(0.0)));
+        assert_eq!(h.resolve(15, 0), Some(Action::SetVolume(0.5)));
+        assert_eq!(
+            h.resolve(20, 0),
+            Some(Action::SetVolume(1.0)),
+            "last cell is 100%"
+        );
+        // One cell: no division by zero.
+        let mut h = Hits::default();
+        h.add(Rect::new(3, 0, 1, 1), Action::SetVolume(0.0));
+        assert!(matches!(h.resolve(3, 0), Some(Action::SetVolume(f)) if f.is_finite()));
+    }
+
+    #[test]
+    fn the_seek_bar_keeps_its_left_edge_fraction() {
+        let mut h = Hits::default();
+        h.add(Rect::new(0, 0, 10, 1), Action::SeekTo(0.0));
+        assert_eq!(h.resolve(5, 0), Some(Action::SeekTo(0.5)));
+        assert_eq!(h.resolve(9, 0), Some(Action::SeekTo(0.9)));
     }
 }

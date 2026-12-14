@@ -3,7 +3,7 @@
 
 use super::{KeyCtx, common, go_to_screen, now_playing, overlay_key, screen_key, sidebar};
 use crate::player::{cycle_repeat, cycle_shuffle, seek_target_ms, skip_to_queue_row};
-use crate::state::{AppState, Fetch, Focus, ListFilter, LyricsState, Screen};
+use crate::state::{AppState, Fetch, Focus, ListFilter, LyricsState, SIDEBAR_ENTRIES, Screen};
 use crate::ui::{
     Action, HeroButton, ListId, OverlayAction, SEARCH_LINKS, SEARCH_TRACKS,
     prompt_cursor_for_column,
@@ -34,9 +34,33 @@ pub struct Clicks {
     /// so the rest of that press (a drag, the release, the second half of a
     /// double click) must not act there.
     overlay_owned: bool,
+    /// What the left button went down on, for the rest of that press: only
+    /// a drag that started on the seek bar seeks, and only one that started
+    /// on the volume bar sets the volume.
+    origin: Option<Action>,
 }
 
 impl Clicks {
+    /// The target the press `gesture` belongs to went down on. A left press
+    /// (click or double click) records its own target; its drags share it,
+    /// and its release ends it. A right press clears it: a left drag never
+    /// belongs to one. The wheel is not part of a press.
+    pub fn press_origin(&mut self, gesture: Gesture, action: Option<&Action>) -> Option<Action> {
+        match gesture {
+            Gesture::Click | Gesture::Double => {
+                self.origin = action.cloned();
+                self.origin.clone()
+            }
+            Gesture::Right => {
+                self.origin = None;
+                None
+            }
+            Gesture::Drag => self.origin.clone(),
+            Gesture::Release => self.origin.take(),
+            Gesture::ScrollUp | Gesture::ScrollDown => None,
+        }
+    }
+
     pub fn classify(&mut self, ev: &MouseEvent, now: Instant) -> Option<Gesture> {
         match ev.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -93,6 +117,9 @@ fn route_mouse(ctx: &mut KeyCtx<'_>, ev: MouseEvent) {
         return;
     };
     let action = ctx.hits.resolve(ev.column, ev.row);
+    // Every press records its target, an overlay's included, so no earlier
+    // press's origin outlives it.
+    let origin = ctx.clicks.press_origin(gesture, action.as_ref());
     // An open overlay takes every gesture, as it takes every key: only its
     // own targets act, and nothing reaches the screen behind it.
     if overlay_open(ctx.app) {
@@ -111,12 +138,12 @@ fn route_mouse(ctx: &mut KeyCtx<'_>, ev: MouseEvent) {
     if ctx.clicks.swallow_after_overlay(gesture) {
         return;
     }
-    match seek_step(ctx.app, action.as_ref(), gesture) {
+    match seek_step(ctx.app, origin.as_ref(), action.as_ref(), gesture) {
         SeekStep::Seek(f) => seek_to(ctx, f),
         SeekStep::Held => {}
         SeekStep::Pass => {
             if let Some(action) = action {
-                dispatch(ctx, action, gesture);
+                dispatch(ctx, action, gesture, origin.as_ref());
             }
         }
     }
@@ -161,22 +188,37 @@ enum SeekStep {
     Pass,
 }
 
-/// A click on the seek bar seeks at once. A drag only moves the drawn thumb
-/// (`app.seek_drag`), including while the pointer strays off the bar, and the
-/// release, wherever it lands, sends the one seek. Seeking on every drag event
-/// sent one per cell crossed.
-fn seek_step(app: &mut AppState, action: Option<&Action>, gesture: Gesture) -> SeekStep {
+/// A click on the seek bar seeks at once. A drag that started on the bar
+/// (`origin`) only moves the drawn thumb (`app.seek_drag`), including while
+/// the pointer strays off the bar, and the release, wherever it lands, sends
+/// the one seek. Seeking on every drag event sent one per cell crossed. A
+/// drag that started anywhere else never seeks, and any press off the bar
+/// drops a held thumb, so a release lost outside the window cannot seek later.
+fn seek_step(
+    app: &mut AppState,
+    origin: Option<&Action>,
+    action: Option<&Action>,
+    gesture: Gesture,
+) -> SeekStep {
+    let from_bar = matches!(origin, Some(Action::SeekTo(_)));
     match (gesture, action) {
-        (Gesture::Release, _) => app.seek_drag.take().map_or(SeekStep::Pass, SeekStep::Seek),
+        (Gesture::Release, _) => match app.seek_drag.take() {
+            Some(f) if from_bar => SeekStep::Seek(f),
+            _ => SeekStep::Pass,
+        },
         (Gesture::Click | Gesture::Double, Some(Action::SeekTo(f))) => {
             app.seek_drag = None;
             SeekStep::Seek(*f)
         }
-        (Gesture::Drag, Some(Action::SeekTo(f))) => {
+        (Gesture::Click | Gesture::Double | Gesture::Right, _) => {
+            app.seek_drag = None;
+            SeekStep::Pass
+        }
+        (Gesture::Drag, Some(Action::SeekTo(f))) if from_bar => {
             app.seek_drag = Some(*f);
             SeekStep::Held
         }
-        (Gesture::Drag, _) if app.seek_drag.is_some() => SeekStep::Held,
+        (Gesture::Drag, _) if from_bar && app.seek_drag.is_some() => SeekStep::Held,
         _ => SeekStep::Pass,
     }
 }
@@ -319,9 +361,44 @@ fn overlay_state_op(app: &mut AppState, op: OverlayOp) -> Option<KeyCode> {
 }
 
 /// Applies `action` for `gesture`, through the same player calls and state
-/// changes as the matching keys. Buttons act on a click (a double click is
-/// two presses); the volume bar also follows a drag. Seeking is `seek_step`'s.
-fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
+/// changes as the matching keys. Rows follow `row_op`, buttons `button_acts`.
+/// Seeking is `seek_step`'s.
+/// Whether `gesture` on button `action` presses it. A double click always
+/// follows a click on the same cell, so a button acts on the click alone:
+/// a toggle, play/pause or the drawer pressed twice would undo itself. Next,
+/// Previous and a lyric line act on both (each press is one more step). A
+/// panel queue row skips only on a double click, as table rows play only on
+/// one. The volume bar also follows a drag that started on it.
+fn button_acts(action: &Action, gesture: Gesture, origin: Option<&Action>) -> bool {
+    match action {
+        Action::Next | Action::Prev | Action::SeekToLine(_) => {
+            matches!(gesture, Gesture::Click | Gesture::Double)
+        }
+        Action::PlayQueueRow(_) => gesture == Gesture::Double,
+        Action::SetVolume(_) => {
+            gesture == Gesture::Click
+                || (gesture == Gesture::Drag && matches!(origin, Some(Action::SetVolume(_))))
+        }
+        _ => gesture == Gesture::Click,
+    }
+}
+
+/// The volume a volume-bar fraction sets. Setting one by hand ends a mute,
+/// so `m` afterwards mutes again rather than restoring the old level.
+fn mouse_volume(app: &mut AppState, f: f32) -> u16 {
+    app.muted_volume = None;
+    (f64::from(f.clamp(0.0, 1.0)) * f64::from(u16::MAX)).round() as u16
+}
+
+/// Puts the keyboard's rail cursor on the rail entry for `screen`, as a click
+/// on it leaves it; a screen with no entry leaves the cursor alone.
+fn rail_cursor(app: &mut AppState, screen: Screen) {
+    if let Some(i) = SIDEBAR_ENTRIES.iter().position(|(_, s)| *s == screen) {
+        app.sidebar_sel = i;
+    }
+}
+
+fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture, origin: Option<&Action>) {
     // A result message lasts until the next input, as with keys.
     let press = matches!(gesture, Gesture::Click | Gesture::Double);
     let drag = gesture == Gesture::Drag;
@@ -343,14 +420,15 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
             }
             Some(RowOp::Scroll(..)) | None => {}
         },
-        Action::SetVolume(f) if press || drag => {
-            let volume = (f64::from(f.clamp(0.0, 1.0)) * f64::from(u16::MAX)).round() as u16;
+        _ if !button_acts(&action, gesture, origin) => {}
+        Action::SetVolume(f) => {
+            let volume = mouse_volume(ctx.app, f);
             let _ = ctx.spirc.set_volume(volume);
         }
-        _ if !press => {}
         Action::Goto(screen) => {
             ctx.app.drawer_open = false;
             go_to_screen(ctx, screen);
+            rail_cursor(ctx.app, screen);
         }
         Action::PlayPause => {
             let _ = ctx.spirc.play_pause();
@@ -719,6 +797,9 @@ mod tests {
         AppState::new(false, Default::default(), Default::default(), 0)
     }
 
+    /// A press that went down on the seek bar.
+    const BAR: Option<&Action> = Some(&Action::SeekTo(0.0));
+
     #[test]
     fn dragging_the_seek_bar_seeks_once_on_release() {
         let mut app = app();
@@ -731,29 +812,40 @@ mod tests {
         let mut steps = Vec::new();
         for i in 0..60 {
             let f = i as f32 / 80.0;
-            steps.push(seek_step(&mut app, Some(&Action::SeekTo(f)), Gesture::Drag));
+            steps.push(seek_step(
+                &mut app,
+                BAR,
+                Some(&Action::SeekTo(f)),
+                Gesture::Drag,
+            ));
         }
         assert_eq!(seeks(&steps), 0, "no seek while dragging");
         assert_eq!(app.seek_drag, Some(59.0 / 80.0), "thumb follows the drag");
-        let release = seek_step(&mut app, Some(&Action::SeekTo(0.74)), Gesture::Release);
+        let release = seek_step(&mut app, BAR, Some(&Action::SeekTo(0.74)), Gesture::Release);
         assert_eq!(release, SeekStep::Seek(59.0 / 80.0));
         assert_eq!(app.seek_drag, None);
         // Nothing pending: a second release is not a seek.
-        assert_eq!(seek_step(&mut app, None, Gesture::Release), SeekStep::Pass);
+        assert_eq!(
+            seek_step(&mut app, BAR, None, Gesture::Release),
+            SeekStep::Pass
+        );
     }
 
     #[test]
     fn release_after_the_drag_left_the_bar_seeks_to_the_last_bar_position() {
         let mut app = app();
-        seek_step(&mut app, Some(&Action::SeekTo(0.3)), Gesture::Drag);
+        seek_step(&mut app, BAR, Some(&Action::SeekTo(0.3)), Gesture::Drag);
         // Off the bar: over nothing, then over another control.
-        assert_eq!(seek_step(&mut app, None, Gesture::Drag), SeekStep::Held);
         assert_eq!(
-            seek_step(&mut app, Some(&Action::Next), Gesture::Drag),
+            seek_step(&mut app, BAR, None, Gesture::Drag),
             SeekStep::Held
         );
         assert_eq!(
-            seek_step(&mut app, Some(&Action::Next), Gesture::Release),
+            seek_step(&mut app, BAR, Some(&Action::Next), Gesture::Drag),
+            SeekStep::Held
+        );
+        assert_eq!(
+            seek_step(&mut app, BAR, Some(&Action::Next), Gesture::Release),
             SeekStep::Seek(0.3)
         );
     }
@@ -762,12 +854,12 @@ mod tests {
     fn a_plain_click_on_the_seek_bar_seeks_immediately() {
         let mut app = app();
         assert_eq!(
-            seek_step(&mut app, Some(&Action::SeekTo(0.5)), Gesture::Click),
+            seek_step(&mut app, BAR, Some(&Action::SeekTo(0.5)), Gesture::Click),
             SeekStep::Seek(0.5)
         );
         assert_eq!(app.seek_drag, None);
         assert_eq!(
-            seek_step(&mut app, Some(&Action::Next), Gesture::Click),
+            seek_step(&mut app, BAR, Some(&Action::Next), Gesture::Click),
             SeekStep::Pass
         );
     }
@@ -1497,8 +1589,12 @@ mod tests {
             if k.swallow_after_overlay(*g) {
                 continue;
             }
-            match seek_step(app, Some(action), *g) {
-                SeekStep::Pass => dispatched.push(action.clone()),
+            let origin = k.press_origin(*g, Some(action));
+            match seek_step(app, origin.as_ref(), Some(action), *g) {
+                SeekStep::Pass if button_acts(action, *g, origin.as_ref()) => {
+                    dispatched.push(action.clone())
+                }
+                SeekStep::Pass => {}
                 step => steps.push(step),
             }
         }
@@ -1610,5 +1706,268 @@ mod tests {
             k.classify(&ev(MouseEventKind::ScrollDown, 0, 0), t),
             Some(Gesture::ScrollDown)
         );
+    }
+
+    // ---- Press origin, double clicks, volume (final review) ----
+
+    /// Runs `events` the way the non-overlay half of `route_mouse` does: the
+    /// press origin, `seek_step`, then whether `dispatch` would act. Returns
+    /// the seeks sent and the actions that acted.
+    fn route(
+        app: &mut AppState,
+        k: &mut Clicks,
+        events: &[(Gesture, Option<Action>)],
+    ) -> (Vec<f32>, Vec<Action>) {
+        let (mut seeks, mut acted) = (Vec::new(), Vec::new());
+        for (g, action) in events {
+            let origin = k.press_origin(*g, action.as_ref());
+            match seek_step(app, origin.as_ref(), action.as_ref(), *g) {
+                SeekStep::Seek(f) => seeks.push(f),
+                SeekStep::Held => {}
+                SeekStep::Pass => {
+                    if let Some(a) = action
+                        && button_acts(a, *g, origin.as_ref())
+                    {
+                        acted.push(a.clone());
+                    }
+                }
+            }
+        }
+        (seeks, acted)
+    }
+
+    fn seek(f: f32) -> Option<Action> {
+        Some(Action::SeekTo(f))
+    }
+
+    #[test]
+    fn a_lost_release_then_a_click_elsewhere_does_not_seek() {
+        let mut app = app();
+        let mut k = Clicks::default();
+        let (seeks, acted) = route(
+            &mut app,
+            &mut k,
+            &[
+                (Gesture::Click, seek(0.2)),
+                (Gesture::Drag, seek(0.5)),
+                // The release is lost (the pointer left the window).
+                (Gesture::Click, Some(Action::Next)),
+                (Gesture::Release, Some(Action::Next)),
+            ],
+        );
+        assert_eq!(seeks, vec![0.2], "only the click on the bar seeks");
+        assert_eq!(acted, vec![Action::Next]);
+        assert_eq!(app.seek_drag, None, "no thumb left held");
+    }
+
+    #[test]
+    fn a_drag_that_starts_off_the_bar_does_not_seek() {
+        let mut app = app();
+        let mut k = Clicks::default();
+        let (seeks, _) = route(
+            &mut app,
+            &mut k,
+            &[
+                (Gesture::Click, None),
+                (Gesture::Drag, seek(0.3)),
+                (Gesture::Drag, seek(0.6)),
+                (Gesture::Release, seek(0.6)),
+            ],
+        );
+        assert!(seeks.is_empty(), "{seeks:?}");
+        assert_eq!(app.seek_drag, None, "the thumb never moved");
+    }
+
+    #[test]
+    fn selecting_the_title_text_across_the_seek_bar_does_not_seek() {
+        // The bottom bar's title registers nothing: a press there, dragged
+        // across the seek bar and released past it.
+        let mut app = app();
+        let mut k = Clicks::default();
+        let (seeks, acted) = route(
+            &mut app,
+            &mut k,
+            &[
+                (Gesture::Click, None),
+                (Gesture::Drag, None),
+                (Gesture::Drag, seek(0.1)),
+                (Gesture::Drag, seek(0.4)),
+                (Gesture::Drag, Some(Action::SetVolume(0.3))),
+                (Gesture::Release, Some(Action::SetVolume(0.3))),
+            ],
+        );
+        assert!(seeks.is_empty(), "{seeks:?}");
+        assert!(acted.is_empty(), "no volume change either: {acted:?}");
+    }
+
+    #[test]
+    fn a_drag_from_the_bar_still_seeks_once_at_the_last_bar_position() {
+        let mut app = app();
+        let mut k = Clicks::default();
+        let (seeks, acted) = route(
+            &mut app,
+            &mut k,
+            &[
+                (Gesture::Click, seek(0.1)),
+                (Gesture::Drag, seek(0.3)),
+                (Gesture::Drag, None),
+                (Gesture::Drag, Some(Action::Next)),
+                (Gesture::Release, Some(Action::Next)),
+            ],
+        );
+        assert_eq!(seeks, vec![0.1, 0.3]);
+        assert!(acted.is_empty(), "{acted:?}");
+        // The press is over: a later drag without a press does nothing.
+        let (seeks, _) = route(&mut app, &mut k, &[(Gesture::Drag, seek(0.9))]);
+        assert!(seeks.is_empty());
+    }
+
+    #[test]
+    fn the_volume_bar_follows_only_a_drag_that_started_on_it() {
+        let mut app = app();
+        let mut k = Clicks::default();
+        let vol = |f| Some(Action::SetVolume(f));
+        let (_, acted) = route(
+            &mut app,
+            &mut k,
+            &[
+                (Gesture::Click, vol(0.2)),
+                (Gesture::Drag, vol(0.4)),
+                (Gesture::Drag, Some(Action::Next)),
+                (Gesture::Release, vol(0.5)),
+            ],
+        );
+        assert_eq!(
+            acted,
+            vec![Action::SetVolume(0.2), Action::SetVolume(0.4)],
+            "a drag off the bar or the release does not press Next"
+        );
+        let (_, acted) = route(
+            &mut app,
+            &mut k,
+            &[
+                (Gesture::Click, seek(0.5)),
+                (Gesture::Drag, vol(0.4)),
+                (Gesture::Release, vol(0.4)),
+            ],
+        );
+        assert!(acted.is_empty(), "started on the seek bar: {acted:?}");
+    }
+
+    #[test]
+    fn a_right_press_is_not_the_origin_of_a_left_drag() {
+        let mut app = app();
+        let mut k = Clicks::default();
+        let (seeks, _) = route(
+            &mut app,
+            &mut k,
+            &[
+                (Gesture::Right, seek(0.5)),
+                (Gesture::Drag, seek(0.6)),
+                (Gesture::Release, seek(0.6)),
+            ],
+        );
+        assert!(seeks.is_empty(), "{seeks:?}");
+    }
+
+    /// The gestures one real double click produces on one cell.
+    fn double_click() -> Vec<Gesture> {
+        let mut k = Clicks::default();
+        let t = Instant::now();
+        [t, t + Duration::from_millis(100)]
+            .into_iter()
+            .filter_map(|at| k.classify(&left(9, 9), at))
+            .collect()
+    }
+
+    #[test]
+    fn a_double_click_presses_a_button_once() {
+        assert_eq!(double_click(), vec![Gesture::Click, Gesture::Double]);
+        for action in [
+            Action::PlayPause,
+            Action::ToggleShuffle,
+            Action::ToggleRepeat,
+            Action::ToggleLike,
+            Action::OpenDrawer,
+            Action::SortBy(0),
+            Action::FilterFocus,
+            Action::Goto(Screen::Queue),
+            Action::OpenPlaylist("spotify:playlist:p".into()),
+            Action::SetVolume(0.5),
+            Action::Hero(HeroButton::Play),
+            Action::Hero(HeroButton::Shuffle),
+            Action::Hero(HeroButton::Save),
+            Action::Hero(HeroButton::Follow),
+            Action::Hero(HeroButton::ViewArtist),
+        ] {
+            assert!(
+                button_acts(&action, Gesture::Click, None),
+                "{action:?} click"
+            );
+            assert!(
+                !button_acts(&action, Gesture::Double, None),
+                "{action:?}: a double click must not press it again"
+            );
+            let presses = double_click()
+                .into_iter()
+                .filter(|g| button_acts(&action, *g, None))
+                .count();
+            assert_eq!(presses, 1, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn next_prev_and_lyric_lines_act_on_each_click() {
+        for action in [Action::Next, Action::Prev, Action::SeekToLine(2)] {
+            for g in [Gesture::Click, Gesture::Double] {
+                assert!(button_acts(&action, g, None), "{action:?} {g:?}");
+            }
+            for g in [Gesture::Right, Gesture::Drag, Gesture::Release] {
+                assert!(!button_acts(&action, g, None), "{action:?} {g:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_panel_queue_row_skips_only_on_double_click() {
+        for i in [0, 1, 3] {
+            let row = Action::PlayQueueRow(i);
+            assert!(
+                !button_acts(&row, Gesture::Click, None),
+                "a click never skips"
+            );
+            assert!(button_acts(&row, Gesture::Double, None));
+            let skips: usize = double_click()
+                .into_iter()
+                .filter(|g| button_acts(&row, *g, None))
+                .map(|_| crate::player::queue_row_skips(i))
+                .sum();
+            assert_eq!(skips, i + 1, "row {i}: one double click skips i+1");
+        }
+    }
+
+    #[test]
+    fn mouse_volume_clears_the_remembered_mute() {
+        let mut app = app();
+        app.muted_volume = Some(30_000);
+        assert_eq!(mouse_volume(&mut app, 1.0), u16::MAX);
+        assert_eq!(app.muted_volume, None, "un-muting is the mouse's now");
+        assert_eq!(mouse_volume(&mut app, 0.0), 0);
+        assert_eq!(mouse_volume(&mut app, 2.0), u16::MAX, "clamped");
+    }
+
+    #[test]
+    fn a_rail_click_moves_the_rail_cursor_to_that_entry() {
+        use crate::state::SIDEBAR_ENTRIES;
+        let mut app = app();
+        for (i, (_, screen)) in SIDEBAR_ENTRIES.iter().enumerate() {
+            app.sidebar_sel = SIDEBAR_ENTRIES.len() + 3;
+            rail_cursor(&mut app, *screen);
+            assert_eq!(app.sidebar_sel, i, "{screen:?}");
+        }
+        // A screen that is not a rail entry leaves the cursor alone.
+        app.sidebar_sel = 2;
+        rail_cursor(&mut app, Screen::Help);
+        assert_eq!(app.sidebar_sel, 2);
     }
 }

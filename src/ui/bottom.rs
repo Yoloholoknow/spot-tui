@@ -311,7 +311,12 @@ mod tests {
         let hits = draw(120, 3, &app());
         let (x, len) =
             span_of(&hits, 120, 1, |a| matches!(a, Action::SetVolume(_))).expect("volume bar");
-        assert_eq!(hits.resolve(x + len / 2, 1), Some(Action::SetVolume(0.5)));
+        assert_eq!(hits.resolve(x, 1), Some(Action::SetVolume(0.0)));
+        assert_eq!(
+            hits.resolve(x + len - 1, 1),
+            Some(Action::SetVolume(1.0)),
+            "the last cell is full volume"
+        );
     }
 
     #[test]

@@ -27,7 +27,8 @@ to any other device.
   playlist, track, artist, album, device or screen by name, or to sign out.
 - **Layout and mouse:** an icon rail with a playlists drawer (`b`), a now-playing
   panel (`\`) and a bottom bar. Click selects, double-click
-  plays or opens, the wheel scrolls, and the seek and volume bars drag. Hold Shift
+  plays, opens or skips to a queued track (a single click never plays or
+  skips), the wheel scrolls, and the seek and volume bars drag. Hold Shift
   (Option in macOS Terminal and iTerm2) to select text. See
   [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md#mouse).
 - **Resilience:** reconnects with backoff when the session drops (sleep, Wi-Fi).

@@ -135,13 +135,14 @@ Hold `Shift` (`Option` in macOS Terminal and iTerm2) while dragging to select.
 | Gesture | Action |
 |---------|--------|
 | Click | Select a row; press a button (rail icons, playlists drawer, play/pause, previous, next, and the like, shuffle and repeat toggles in the panel, or in the bottom bar when the panel is hidden) |
-| Double-click | Play or open the row, as `Enter` does; transfers playback on a device row |
+| Double-click | Play or open the row, as `Enter` does; transfers playback on a device row; a panel "up next" row skips to that track |
 | Wheel | Move the cursor in the list under the pointer, as `↑` / `↓` |
 | Click or drag | The seek bar seeks where you let go; the volume bar follows the drag |
-| Click (more) | A lyric line seeks to it; a sortable column header sorts (`o`); a list's title opens its filter (`/`); a panel queue row skips to it; Search's query field takes your typing |
+| Click (more) | A lyric line seeks to it; a sortable column header sorts (`o`); a list's title opens its filter (`/`); Search's query field takes your typing |
 | Overlays | A click outside closes one (No on a confirm), as `Esc` does; a confirm's and a prompt's border buttons act as their keys; in the playlist picker and quick jump a click selects a row and a double-click chooses it; a click in a prompt's text moves the cursor |
 
-A single click never plays or skips; only a double-click does. Right-click does
+A single click never plays or skips; only a double-click does. A button acts
+once on a double-click (a toggle is not pressed twice). Right-click does
 nothing.
 
 ## Overlays

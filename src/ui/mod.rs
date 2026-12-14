@@ -11,9 +11,9 @@ mod hit;
 mod list;
 mod lyrics_view;
 mod now_playing;
+mod nowplaying_text;
 mod overlays;
 mod panel;
-mod playbar;
 mod rail;
 mod screens;
 mod shell;
@@ -26,15 +26,17 @@ use self::big_lyrics::render_big_lyrics;
 use self::bottom::*;
 use self::help::*;
 use self::hero::*;
-pub use self::hit::{Action, HeroButton, Hits, ListId, OverlayAction, SEARCH_LINKS, SEARCH_TRACKS};
+pub use self::hit::{
+    Action, HeroButton, Hits, ListId, OverlayAction, SEARCH_LINKS, SEARCH_TRACKS, ScrollArea,
+};
 use self::list::*;
 pub use self::lyrics_view::word_sweep_active;
 use self::lyrics_view::*;
 use self::now_playing::*;
+use self::nowplaying_text::*;
 pub use self::overlays::prompt_cursor_for_column;
 use self::overlays::*;
 use self::panel::*;
-use self::playbar::*;
 use self::rail::*;
 use self::screens::*;
 pub use self::shell::panel_shown;
@@ -264,7 +266,7 @@ pub fn render(
             &mut scroll.hits,
             main_area,
         ),
-        Screen::Help => render_help(frame, main_area, &mut scroll.help),
+        Screen::Help => render_help(frame, &mut scroll.hits, main_area, &mut scroll.help),
         Screen::Queue => render_queue(frame, app, &mut scroll.queue, &mut scroll.hits, main_area),
         Screen::Devices => render_devices(frame, app, &mut scroll.hits, main_area),
         Screen::ArtistDetail => render_artist_detail(
@@ -591,6 +593,7 @@ mod shell_render_tests {
         matches!(
             a,
             Action::None
+                | Action::Scroll(ScrollArea::Drawer)
                 | Action::Goto(_)
                 | Action::OpenDrawer
                 | Action::PlayPause
@@ -624,12 +627,44 @@ mod shell_render_tests {
             let app = loaded_app(screen);
             let main = main_area_hits(160, 40, &app);
             if screen == Screen::Help {
-                // Help is read-only: its main area registers nothing, and the
-                // rail and bottom bar are all that is clickable.
-                assert!(main.is_empty(), "Help main area registered {main:?}");
-                assert!(any_hit(&frame_hits(160, 40, &app), 160, 40, |_| true));
+                // Help is read-only: its main area is one wheel-only region.
+                assert_eq!(
+                    main,
+                    vec![Action::Scroll(ScrollArea::Help)],
+                    "Help main area"
+                );
             } else {
                 assert!(!main.is_empty(), "{screen:?} main area registered nothing");
+            }
+        }
+    }
+
+    #[test]
+    fn no_screen_draws_a_solid_fill() {
+        // The terminal may be transparent: every cell keeps its default
+        // background, covers' placeholders, the panel and the drawer included.
+        for screen in SCREENS {
+            let mut app = loaded_app(screen);
+            app.track_title = Some("Title".into());
+            app.track_artist = Some("Artist".into());
+            for drawer in [false, true] {
+                app.drawer_open = drawer;
+                let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
+                let mut scroll = ScrollState::default();
+                let mut images = ImageState::default();
+                terminal
+                    .draw(|f| render(f, &app, &mut scroll, &mut images))
+                    .unwrap();
+                let buf = terminal.backend().buffer();
+                for y in 0..40 {
+                    for x in 0..160 {
+                        assert_eq!(
+                            buf[(x, y)].bg,
+                            ratatui::style::Color::Reset,
+                            "{screen:?} drawer={drawer} ({x},{y})"
+                        );
+                    }
+                }
             }
         }
     }

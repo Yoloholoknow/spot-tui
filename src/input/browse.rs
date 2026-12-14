@@ -19,6 +19,15 @@ pub fn help(ctx: &mut KeyCtx<'_>, key: KeyEvent) -> bool {
             *scroll = 0;
             ctx.app.nav.goto(Screen::Library);
         }
+        code => return help_scroll(scroll, code),
+    }
+    true
+}
+
+/// Help's scrolling keys (Up/Down by a row, PageUp/PageDown by ten), shared
+/// with the wheel over Help. Returns whether `code` was one of them.
+pub fn help_scroll(scroll: &mut u16, code: KeyCode) -> bool {
+    match code {
         KeyCode::Up => *scroll = scroll.saturating_sub(1),
         KeyCode::Down => *scroll = scroll.saturating_add(1),
         KeyCode::PageUp => *scroll = scroll.saturating_sub(10),

@@ -1,11 +1,11 @@
 //! Mouse handling: classify raw crossterm events into gestures, resolve the
 //! cell under the pointer against the last frame's hit registry, and dispatch.
 
-use super::{KeyCtx, common, go_to_screen, now_playing, overlay_key, screen_key, sidebar};
+use super::{KeyCtx, browse, common, go_to_screen, now_playing, overlay_key, screen_key, sidebar};
 use crate::player::{cycle_repeat, cycle_shuffle, seek_target_ms, skip_to_queue_row};
 use crate::state::{AppState, Fetch, Focus, ListFilter, LyricsState, SIDEBAR_ENTRIES, Screen};
 use crate::ui::{
-    Action, HeroButton, ListId, OverlayAction, SEARCH_LINKS, SEARCH_TRACKS,
+    Action, HeroButton, ListId, OverlayAction, SEARCH_LINKS, SEARCH_TRACKS, ScrollArea,
     prompt_cursor_for_column,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -420,6 +420,17 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture, origin: Opti
             }
             Some(RowOp::Scroll(..)) | None => {}
         },
+        _ if matches!(gesture, Gesture::ScrollUp | Gesture::ScrollDown) => {
+            match wheel_op(&action, gesture) {
+                Some(WheelOp::Drawer(down)) if ctx.app.drawer_open => {
+                    sidebar::wheel_drawer(ctx.app, down)
+                }
+                Some(WheelOp::Help(code)) if *ctx.app.nav.top() == Screen::Help => {
+                    browse::help_scroll(&mut ctx.scroll.help, code);
+                }
+                _ => {}
+            }
+        }
         _ if !button_acts(&action, gesture, origin) => {}
         Action::SetVolume(f) => {
             let volume = mouse_volume(ctx.app, f);
@@ -486,6 +497,34 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture, origin: Opti
             }
         }
         _ => {}
+    }
+}
+
+/// What the wheel does over a region that is not a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WheelOp {
+    /// Move the drawer's cursor one playlist down (`true`) or up.
+    Drawer(bool),
+    /// Scroll Help as this key does.
+    Help(KeyCode),
+}
+
+/// The wheel over the drawer (its rows or its empty space) moves its cursor;
+/// over Help it scrolls. A click on either does nothing here.
+fn wheel_op(action: &Action, gesture: Gesture) -> Option<WheelOp> {
+    let down = match gesture {
+        Gesture::ScrollDown => true,
+        Gesture::ScrollUp => false,
+        _ => return None,
+    };
+    match action {
+        Action::OpenPlaylist(_) | Action::Scroll(ScrollArea::Drawer) => Some(WheelOp::Drawer(down)),
+        Action::Scroll(ScrollArea::Help) => Some(WheelOp::Help(if down {
+            KeyCode::Down
+        } else {
+            KeyCode::Up
+        })),
+        _ => None,
     }
 }
 
@@ -1969,5 +2008,101 @@ mod tests {
         app.sidebar_sel = 2;
         rail_cursor(&mut app, Screen::Help);
         assert_eq!(app.sidebar_sel, 2);
+    }
+
+    fn drawer_app(n: usize) -> AppState {
+        let mut app = app();
+        app.library.playlists = Fetch::Ready((0..n).map(playlist).collect());
+        app.drawer_open = true;
+        app.nav.focus = Focus::Main;
+        app
+    }
+
+    #[test]
+    fn the_wheel_over_the_drawer_maps_to_its_cursor() {
+        for target in [
+            Action::OpenPlaylist("spotify:playlist:1".into()),
+            Action::Scroll(ScrollArea::Drawer),
+        ] {
+            assert_eq!(
+                wheel_op(&target, Gesture::ScrollDown),
+                Some(WheelOp::Drawer(true))
+            );
+            assert_eq!(
+                wheel_op(&target, Gesture::ScrollUp),
+                Some(WheelOp::Drawer(false))
+            );
+            assert_eq!(wheel_op(&target, Gesture::Click), None);
+        }
+        assert_eq!(wheel_op(&Action::Next, Gesture::ScrollDown), None);
+    }
+
+    #[test]
+    fn the_wheel_over_the_drawer_moves_one_playlist_per_tick_clamped() {
+        use crate::state::SIDEBAR_ENTRIES;
+        let menu = SIDEBAR_ENTRIES.len();
+        let mut app = drawer_app(3);
+        app.sidebar_sel = 1;
+        // From the rail: onto the first playlist, focus on the drawer.
+        sidebar::wheel_drawer(&mut app, true);
+        assert_eq!(app.sidebar_sel, menu);
+        assert_eq!(app.nav.focus, Focus::Sidebar);
+        sidebar::wheel_drawer(&mut app, true);
+        assert_eq!(app.sidebar_sel, menu + 1);
+        sidebar::wheel_drawer(&mut app, true);
+        sidebar::wheel_drawer(&mut app, true);
+        assert_eq!(app.sidebar_sel, menu + 2, "clamped at the last playlist");
+        for _ in 0..5 {
+            sidebar::wheel_drawer(&mut app, false);
+        }
+        assert_eq!(
+            app.sidebar_sel, menu,
+            "never up off the playlists onto the rail"
+        );
+        assert!(app.drawer_open);
+        // No playlists: nothing to move to.
+        let mut app = drawer_app(0);
+        app.sidebar_sel = 2;
+        sidebar::wheel_drawer(&mut app, true);
+        assert_eq!(app.sidebar_sel, 2);
+    }
+
+    #[test]
+    fn the_wheel_over_help_scrolls_it() {
+        let help = Action::Scroll(ScrollArea::Help);
+        assert_eq!(
+            wheel_op(&help, Gesture::ScrollDown),
+            Some(WheelOp::Help(KeyCode::Down))
+        );
+        assert_eq!(
+            wheel_op(&help, Gesture::ScrollUp),
+            Some(WheelOp::Help(KeyCode::Up))
+        );
+        assert_eq!(wheel_op(&help, Gesture::Click), None);
+        assert!(!button_acts(&help, Gesture::Double, None));
+        let mut offset = 0u16;
+        for _ in 0..3 {
+            let Some(WheelOp::Help(code)) = wheel_op(&help, Gesture::ScrollDown) else {
+                panic!("help wheel");
+            };
+            assert!(browse::help_scroll(&mut offset, code));
+        }
+        assert_eq!(offset, 3);
+        let Some(WheelOp::Help(code)) = wheel_op(&help, Gesture::ScrollUp) else {
+            panic!("help wheel");
+        };
+        browse::help_scroll(&mut offset, code);
+        assert_eq!(offset, 2);
+    }
+
+    #[test]
+    fn help_registers_a_wheel_region_over_its_text() {
+        let mut app = app();
+        app.nav.goto(Screen::Help);
+        let hits = frame_hits(160, 40, &app);
+        assert!(
+            cell_of(&hits, 160, 40, &Action::Scroll(ScrollArea::Help)).is_some(),
+            "Help's body takes the wheel"
+        );
     }
 }

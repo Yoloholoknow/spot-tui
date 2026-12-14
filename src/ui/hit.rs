@@ -38,8 +38,19 @@ pub enum Action {
     Hero(HeroButton),
     /// A target of the open overlay. While one is open, input honours only these.
     Overlay(OverlayAction),
-    /// Swallows a click (e.g. the drawer's empty space) without acting.
+    /// A region only the wheel acts on: a click there does nothing.
+    Scroll(ScrollArea),
+    /// Swallows a click (e.g. an overlay's box) without acting.
     None,
+}
+
+/// What a `Scroll` region's wheel moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollArea {
+    /// The playlists drawer: the cursor over its playlist rows, as Up/Down.
+    Drawer,
+    /// Help's text, as Up/Down there.
+    Help,
 }
 
 /// A detail screen's hero button. Each one is a key on that screen: Play is

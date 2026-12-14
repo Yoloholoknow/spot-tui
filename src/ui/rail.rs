@@ -1,6 +1,6 @@
 //! The icon rail (left edge) and the playlists drawer that opens beside it.
 
-use super::hit::Hits;
+use super::hit::{Hits, ScrollArea};
 use super::*;
 
 /// Width of the playlists drawer, clamped to the main area it covers.
@@ -141,8 +141,8 @@ pub(super) fn render_drawer(frame: &mut Frame, app: &AppState, hits: &mut Hits, 
     // not fill: the main screen underneath must not show through.
     frame.render_widget(Clear, area);
     // Swallow clicks on the drawer's empty space so they do not reach whatever
-    // the main screen registered underneath.
-    hits.add(area, Action::None);
+    // the main screen registered underneath; the wheel there moves the cursor.
+    hits.add(area, Action::Scroll(ScrollArea::Drawer));
 
     let focused = app.nav.focus == Focus::Sidebar;
     let block = Block::default()

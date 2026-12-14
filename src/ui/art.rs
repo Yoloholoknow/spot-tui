@@ -135,13 +135,11 @@ pub(super) fn hash_bytes(s: &str) -> u32 {
     h
 }
 
-/// A deterministic placeholder for album art, used when no graphics protocol
-/// is available. `Color::Indexed`, not `Rgb`, like `ACCENT`:
-/// renders correctly on plain 256-color terminals, not just truecolor
-/// ones. Kept to the middle of the 6-step color cube's range (1..=4 per
-/// channel, out of 0..=5) so it reads as "colorful art," not a
-/// near-black or near-white cube corner that would wash out the
-/// monogram text sitting on top of it.
+/// The colour of the placeholder's monogram, used when no cover image is
+/// shown. `Color::Indexed`, not `Rgb`, like `ACCENT`: renders correctly on
+/// plain 256-color terminals, not just truecolor ones. Kept to the middle of
+/// the 6-step color cube's range (1..=4 per channel, out of 0..=5) so the
+/// letters stay readable on both dark and light terminal backgrounds.
 pub(super) fn art_color(artist: &str, album: &str) -> Color {
     let h = hash_bytes(&format!("{artist}{album}"));
     let r = 1 + (h % 4) as u16;
@@ -351,12 +349,11 @@ pub(super) fn render_art(
     render_art_placeholder(frame, artist, album, inner);
 }
 
+/// The monogram in the art's hashed colour, centred in `inner`. Foreground
+/// only: the terminal may be transparent, so the card is never filled.
 pub(super) fn render_art_placeholder(frame: &mut Frame, artist: &str, album: &str, inner: Rect) {
-    let bg = art_color(artist, album);
-    frame.render_widget(Block::default().style(Style::default().bg(bg)), inner);
     let text_style = Style::default()
-        .bg(bg)
-        .fg(Color::White)
+        .fg(art_color(artist, album))
         .add_modifier(Modifier::BOLD);
     let top_pad = inner.height / 2;
     let mut lines: Vec<Line> = (0..top_pad).map(|_| Line::from("")).collect();
@@ -367,4 +364,30 @@ pub(super) fn render_art_placeholder(frame: &mut Frame, artist: &str, album: &st
             .style(text_style),
         inner,
     );
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn the_placeholder_has_no_fill_and_a_coloured_monogram() {
+        let mut terminal = Terminal::new(TestBackend::new(12, 6)).unwrap();
+        terminal
+            .draw(|f| render_art_placeholder(f, "artist", "album", f.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        for y in 0..6 {
+            for x in 0..12 {
+                assert_eq!(buf[(x, y)].bg, Color::Reset, "({x},{y})");
+            }
+        }
+        let (x, y) = (0..6)
+            .flat_map(|y| (0..12).map(move |x| (x, y)))
+            .find(|&(x, y)| buf[(x, y)].symbol() == "A")
+            .expect("the monogram is drawn");
+        assert_eq!(buf[(x, y)].fg, art_color("artist", "album"));
+        assert_eq!(buf[(x + 1, y)].symbol(), "A");
+    }
 }

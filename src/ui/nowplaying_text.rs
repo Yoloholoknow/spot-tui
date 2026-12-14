@@ -1,3 +1,7 @@
+//! Now-playing text helpers shared by the panel, bottom bar and Now Playing:
+//! the title with its smart-shuffle marker, the "artist — title" header, the
+//! "Playing from" context and the progress ratio.
+
 use super::*;
 
 /// The playing title, with the smart-shuffle sparkle when the track was added

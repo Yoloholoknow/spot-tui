@@ -8,7 +8,7 @@
 //! buttons stay); under `META_MIN_H` rows the meta line goes too; a one-row
 //! area keeps only the title.
 
-use super::hit::{Action, Hits};
+use super::hit::{Action, HeroButton, Hits};
 use super::theme::{ACCENT, DIM, truncate_width};
 use super::{ImageState, real_cell_size, render_art, square_width_cells};
 use ratatui::Frame;
@@ -31,8 +31,14 @@ pub struct HeroView<'a> {
     pub title: &'a str,
     pub meta: &'a str,
     pub buttons: &'a [(&'a str, Action)],
+    /// Whether shuffle is on, for the Shuffle toggle's style.
+    pub shuffle_on: bool,
     pub art: HeroArt<'a>,
 }
+
+/// The Shuffle button's label: the shuffle glyph, as on the panel's toggle.
+/// It toggles the mode (`s`); it does not start shuffled playback.
+pub const SHUFFLE_LABEL: &str = "\u{21c4} Shuffle";
 
 /// Smallest area that keeps the cover.
 const COVER_MIN_H: u16 = 12;
@@ -112,7 +118,7 @@ pub(super) fn render_hero(
                 rect,
             ),
             Part::Meta => frame.render_widget(text(view.meta, Style::default().fg(DIM)), rect),
-            Part::Buttons => render_buttons(frame, view.buttons, hits, rect),
+            Part::Buttons => render_buttons(frame, view.buttons, view.shuffle_on, hits, rect),
         }
     }
     let header_h = header_h.min(area.height);
@@ -132,9 +138,16 @@ enum Part {
 }
 
 /// The button row, left to right, the first (the primary action) in the
-/// accent colour. A button that does not fit whole is left out, so every
-/// registered rect is exactly its drawn label.
-fn render_buttons(frame: &mut Frame, buttons: &[(&str, Action)], hits: &mut Hits, rect: Rect) {
+/// accent colour. Shuffle is a toggle and shows its state: accent while
+/// shuffle is on, dim while off. A button that does not fit whole is left
+/// out, so every registered rect is exactly its drawn label.
+fn render_buttons(
+    frame: &mut Frame,
+    buttons: &[(&str, Action)],
+    shuffle_on: bool,
+    hits: &mut Hits,
+    rect: Rect,
+) {
     let mut x = rect.x;
     for (i, (label, action)) in buttons.iter().enumerate() {
         let width = u16::try_from(label.width()).unwrap_or(u16::MAX);
@@ -142,10 +155,12 @@ fn render_buttons(frame: &mut Frame, buttons: &[(&str, Action)], hits: &mut Hits
             break;
         }
         let button = Rect { x, width, ..rect };
-        let style = if i == 0 {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().add_modifier(Modifier::BOLD)
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let style = match action {
+            Action::Hero(HeroButton::Shuffle) if shuffle_on => bold.fg(ACCENT),
+            Action::Hero(HeroButton::Shuffle) => Style::default().fg(DIM),
+            _ if i == 0 => bold.fg(ACCENT),
+            _ => bold,
         };
         frame.render_widget(Paragraph::new(*label).style(style), button);
         hits.add(button, action.clone());
@@ -156,12 +171,11 @@ fn render_buttons(frame: &mut Frame, buttons: &[(&str, Action)], hits: &mut Hits
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::HeroButton;
     use ratatui::{Terminal, backend::TestBackend};
 
     const BUTTONS: [(&str, Action); 2] = [
         ("\u{25b6} Play", Action::Hero(HeroButton::Play)),
-        ("Shuffle", Action::Hero(HeroButton::Shuffle)),
+        (SHUFFLE_LABEL, Action::Hero(HeroButton::Shuffle)),
     ];
 
     /// Draws a hero filling a `w`x`h` terminal; returns hits, the returned
@@ -178,6 +192,7 @@ mod tests {
                     title: "\u{65e5}\u{672c}\u{8a9e} Mix",
                     meta: "12 songs",
                     buttons: &BUTTONS,
+                    shuffle_on: false,
                     art: HeroArt {
                         artist: "a",
                         album: "b",
@@ -273,11 +288,51 @@ mod tests {
     }
 
     #[test]
-    fn hero_draws_no_colour_fills_outside_the_cover() {
-        let (_, rest, buf) = draw(120, 30);
-        for y in 0..rest.y {
-            for x in 20..120 {
+    fn hero_draws_no_colour_fills_anywhere() {
+        // The cover placeholder included: a transparent terminal shows
+        // through every cell.
+        let (_, _, buf) = draw(120, 30);
+        for y in 0..30 {
+            for x in 0..120 {
                 assert_eq!(buf[(x, y)].bg, ratatui::style::Color::Reset, "({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn the_shuffle_button_reads_as_a_toggle() {
+        for on in [false, true] {
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            let mut hits = Hits::default();
+            let mut images = ImageState::default();
+            let buttons = [
+                ("\u{25b6} Play", Action::Hero(HeroButton::Play)),
+                (SHUFFLE_LABEL, Action::Hero(HeroButton::Shuffle)),
+            ];
+            terminal
+                .draw(|f| {
+                    let view = HeroView {
+                        kind: "Album",
+                        title: "t",
+                        meta: "m",
+                        buttons: &buttons,
+                        shuffle_on: on,
+                        art: HeroArt {
+                            artist: "a",
+                            album: "b",
+                            uri: None,
+                        },
+                    };
+                    render_hero(f, view, &mut images, &mut hits, f.area());
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer().clone();
+            let (x, y) = find(&buf, "\u{21c4} Shuffle").expect("labelled as the shuffle toggle");
+            let fg = buf[(x, y)].fg;
+            if on {
+                assert_eq!(fg, ACCENT, "on: accent");
+            } else {
+                assert_eq!(fg, DIM, "off: dim");
             }
         }
     }

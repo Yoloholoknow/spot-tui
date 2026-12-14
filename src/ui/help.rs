@@ -83,7 +83,7 @@ pub(super) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "wheel",
-                "move through the list under the pointer, as \u{2191} / \u{2193}",
+                "move through the list under the pointer, as \u{2191} / \u{2193}; over the playlists drawer, its cursor; over this help, scroll it",
             ),
             (
                 "drag",
@@ -405,10 +405,13 @@ pub(super) fn help_column_splits(section_heights: &[usize], columns: usize) -> V
 
 /// Help: one, two or three columns by width, all scrolled together. The
 /// panel is hidden on this screen (`shell::panel_shown`), so it gets the width.
-pub(super) fn render_help(frame: &mut Frame, area: Rect, offset: &mut u16) {
+/// Help is read, not clicked: its whole area is one wheel-only region that
+/// scrolls it as Up/Down do.
+pub(super) fn render_help(frame: &mut Frame, hits: &mut Hits, area: Rect, offset: &mut u16) {
     if area.is_empty() {
         return;
     }
+    hits.add(area, Action::Scroll(ScrollArea::Help));
     frame.render_widget(
         Paragraph::new(screen_header_line("Keybinds", None)),
         Rect { height: 1, ..area },

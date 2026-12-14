@@ -54,7 +54,7 @@ src/
     rail.rs, panel.rs, bottom.rs   icon rail + drawer, now-playing panel, bottom bar
     table.rs, hero.rs, list.rs     screen templates: table, hero header, large list
     hit.rs             Action, ListId, Hits: the per-frame click registry
-    screens.rs, now_playing.rs, lyrics_view.rs, art.rs, playbar.rs,
+    screens.rs, now_playing.rs, lyrics_view.rs, art.rs, nowplaying_text.rs,
     overlays.rs, help.rs, theme.rs
 
   lyrics/            one module per source, plus shared pieces
@@ -96,7 +96,10 @@ Mouse events go through `input::mouse`: `classify` turns raw events into
 gestures (click, double-click, wheel, drag), `handle_mouse` resolves the cell
 against the last frame's `Hits` and dispatches. Row targets go through `row_op`
 (click selects, double-click activates, wheel moves the cursor; right-click does
-nothing). While an overlay is open, only overlay targets are live and a click
+nothing); buttons go through `button_acts` (a click presses once, a double-click
+does not press again). A press remembers the target it went down on, so only a
+drag that started on the seek or volume bar moves it. The drawer and Help
+register wheel-only `Action::Scroll` regions. While an overlay is open, only overlay targets are live and a click
 outside dismisses it, so nothing leaks to the screen underneath. The test
 `every_screen_registers_at_least_one_action` in `ui/mod.rs` guards that each
 `Screen` registers targets.

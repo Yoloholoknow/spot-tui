@@ -155,7 +155,7 @@ pub(super) fn render_playlist_detail(
     let meta = songs(count);
     let buttons = [
         ("\u{25b6} Play", Action::Hero(HeroButton::Play)),
-        ("Shuffle", Action::Hero(HeroButton::Shuffle)),
+        (SHUFFLE_LABEL, Action::Hero(HeroButton::Shuffle)),
     ];
     let moving = pd.move_mode.is_some();
     let hero = HeroView {
@@ -163,6 +163,7 @@ pub(super) fn render_playlist_detail(
         title: &pd.playlist.name,
         meta: &meta,
         buttons: if ready && !moving { &buttons } else { &[] },
+        shuffle_on: app.shuffle,
         art: HeroArt {
             artist: &pd.playlist.name,
             album: &pd.playlist.name,
@@ -642,6 +643,7 @@ pub(super) fn render_artist_detail(
                 title: "Artist",
                 meta: "",
                 buttons: &[],
+                shuffle_on: app.shuffle,
                 art: HeroArt {
                     artist: "",
                     album: "",
@@ -668,6 +670,7 @@ pub(super) fn render_artist_detail(
         title: &artist.name,
         meta: &meta,
         buttons: &buttons,
+        shuffle_on: app.shuffle,
         art: HeroArt {
             artist: &artist.name,
             album: &artist.name,
@@ -720,6 +723,7 @@ pub(super) fn render_album_detail(
                 title: "Album",
                 meta: "",
                 buttons: &[],
+                shuffle_on: app.shuffle,
                 art: HeroArt {
                     artist: "",
                     album: "",
@@ -734,7 +738,7 @@ pub(super) fn render_album_detail(
     let meta = format!("{}{SEP}{}", album.artist, songs(album.tracks.len()));
     let buttons = [
         ("\u{25b6} Play", Action::Hero(HeroButton::Play)),
-        ("Shuffle", Action::Hero(HeroButton::Shuffle)),
+        (SHUFFLE_LABEL, Action::Hero(HeroButton::Shuffle)),
         ("Save", Action::Hero(HeroButton::Save)),
         ("Artist", Action::Hero(HeroButton::ViewArtist)),
     ];
@@ -744,6 +748,7 @@ pub(super) fn render_album_detail(
         title: &album.name,
         meta: &meta,
         buttons: &buttons,
+        shuffle_on: app.shuffle,
         art: HeroArt {
             artist: &album.artist,
             album: &album.name,

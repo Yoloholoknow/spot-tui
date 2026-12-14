@@ -105,10 +105,11 @@ pub(super) fn body_lines(app: &AppState) -> Vec<Line<'static>> {
                     .map(Line::from),
             )
             .collect(),
-        // Shows the whole sheet, like Spotify's own lyrics view; the hero renderers scroll
-        // the viewport to keep the current line visible (`center_current_line`). A blank
-        // line follows every real one for line height, so each real line occupies two
-        // rows and `current_body_line_row` doubles the current-line index.
+        // Shows the whole sheet, like Spotify's own lyrics view; Now Playing's stage
+        // (`render_stage_text`, or big lyrics) scrolls it to keep the current line at
+        // its middle. A blank line follows every real one for line height, so each
+        // real line occupies two rows and `current_body_line_row` doubles the
+        // current-line index.
         LyricsState::Synced(lines) => {
             if lines.is_empty() {
                 return vec![Line::from("no lyrics found")];

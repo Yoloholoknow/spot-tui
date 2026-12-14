@@ -8,6 +8,7 @@ mod bottom;
 mod help;
 mod hero;
 mod hit;
+mod list;
 mod lyrics_view;
 mod now_playing;
 mod overlays;
@@ -25,7 +26,8 @@ use self::big_lyrics::render_big_lyrics;
 use self::bottom::*;
 use self::help::*;
 use self::hero::*;
-pub use self::hit::{Action, HeroButton, Hits, ListId};
+pub use self::hit::{Action, HeroButton, Hits, ListId, SEARCH_LINKS, SEARCH_TRACKS};
+use self::list::*;
 pub use self::lyrics_view::word_sweep_active;
 use self::lyrics_view::*;
 use self::now_playing::*;
@@ -57,7 +59,6 @@ use std::time::Duration;
 /// while reading other `AppState` fields, which one struct would not allow.
 #[derive(Default)]
 pub struct ScrollState {
-    pub search: ListState,
     pub liked_songs: ListState,
     pub saved_albums: ListState,
     pub followed_artists: ListState,
@@ -66,7 +67,6 @@ pub struct ScrollState {
     pub playlist_picker: ListState,
     pub quick_jump: ListState,
     pub queue: ListState,
-    pub devices: ListState,
     pub artist_detail: ListState,
     pub album_detail: ListState,
     /// Help's scroll offset in rendered rows, a plain `u16` for `Paragraph::scroll`:
@@ -224,9 +224,9 @@ pub fn render(
     frame.render_widget(main_block, shell.main);
 
     match app.nav.top() {
-        Screen::Search => render_search(frame, app, &mut scroll.search, main_area),
+        Screen::Search => render_search(frame, app, &mut scroll.hits, main_area),
         Screen::NowPlaying => render_stage(frame, app, images, &mut scroll.hits, main_area),
-        Screen::Library => render_library_home(frame, app, main_area),
+        Screen::Library => render_library_home(frame, app, &mut scroll.hits, main_area),
         Screen::LikedSongs => render_liked_songs(
             frame,
             app,
@@ -265,7 +265,7 @@ pub fn render(
         ),
         Screen::Help => render_help(frame, main_area, &mut scroll.help),
         Screen::Queue => render_queue(frame, app, &mut scroll.queue, &mut scroll.hits, main_area),
-        Screen::Devices => render_devices(frame, app, &mut scroll.devices, main_area),
+        Screen::Devices => render_devices(frame, app, &mut scroll.hits, main_area),
         Screen::ArtistDetail => render_artist_detail(
             frame,
             app,

@@ -52,8 +52,9 @@ pub enum HeroButton {
     ViewArtist,
 }
 
-// Wired in Task 3/4.
-#[allow(dead_code)]
+/// A clickable list: the rows of one table or list template on one screen.
+/// Search has two: its track results (`SEARCH_TRACKS`) and the selected
+/// result's artist and album (`SEARCH_LINKS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListId {
     Liked,
@@ -62,7 +63,6 @@ pub enum ListId {
     Playlists,
     PlaylistDetail,
     AlbumDetail,
-    ArtistTracks,
     ArtistAlbums,
     Queue,
     Devices,
@@ -70,8 +70,12 @@ pub enum ListId {
     Library,
 }
 
+/// Search's track results.
+pub const SEARCH_TRACKS: ListId = ListId::Search(0);
+/// The selected search result's artist (row 0) and album (row 1).
+pub const SEARCH_LINKS: ListId = ListId::Search(1);
+
 /// Placeholder; the real variants arrive in Task 10.
-// Wired in Task 3/4.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum OverlayAction {

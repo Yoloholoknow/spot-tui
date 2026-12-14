@@ -4,8 +4,8 @@
 use super::{KeyCtx, common, go_to_screen, now_playing, screen_key, sidebar};
 use crate::player::{cycle_repeat, cycle_shuffle, seek_target_ms, skip_to_queue_row};
 use crate::state::{AppState, Fetch, Focus, ListFilter, LyricsState, Screen};
-use crate::ui::{Action, HeroButton, ListId};
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crate::ui::{Action, HeroButton, ListId, SEARCH_LINKS, SEARCH_TRACKS};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
 
 /// Two left clicks on the same cell within this window are a double click.
@@ -165,7 +165,10 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
                 select_row(ctx.app, list, row);
             }
             Some(RowOp::Activate(list, row)) => activate_row(ctx, list, row),
-            Some(RowOp::Scroll(list, code)) if table_len(ctx.app, list).is_some() => {
+            // The artist/album links have no cursor to move.
+            Some(RowOp::Scroll(list, code))
+                if list != SEARCH_LINKS && table_len(ctx.app, list).is_some() =>
+            {
                 ctx.app.nav.focus = Focus::Main;
                 screen_key(ctx, KeyEvent::from(code));
             }
@@ -211,6 +214,11 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture) {
                 end_filter_edit(ctx.app, list);
                 screen_key(ctx, KeyEvent::from(KeyCode::Char('o')));
             }
+        }
+        // Search's query field: give it the keyboard, as Tab does from the
+        // rail. Typing there needs no other mode.
+        Action::FilterFocus if *ctx.app.nav.top() == Screen::Search => {
+            ctx.app.nav.focus = Focus::Main;
         }
         Action::FilterFocus => {
             if let Some(list) = filter_list(ctx.app) {
@@ -262,7 +270,7 @@ fn row_op(action: &Action, gesture: Gesture) -> Option<RowOp> {
     }
 }
 
-/// The screen a table list is drawn on (table and hero screens so far).
+/// The screen a list is drawn on.
 fn list_screen(list: ListId) -> Option<Screen> {
     Some(match list {
         ListId::Liked => Screen::LikedSongs,
@@ -272,8 +280,10 @@ fn list_screen(list: ListId) -> Option<Screen> {
         ListId::Queue => Screen::Queue,
         ListId::PlaylistDetail => Screen::PlaylistDetail,
         ListId::AlbumDetail => Screen::AlbumDetail,
-        ListId::ArtistTracks | ListId::ArtistAlbums => Screen::ArtistDetail,
-        _ => return None,
+        ListId::ArtistAlbums => Screen::ArtistDetail,
+        ListId::Library => Screen::Library,
+        ListId::Devices => Screen::Devices,
+        ListId::Search(_) => Screen::Search,
     })
 }
 
@@ -316,9 +326,24 @@ fn table_len(app: &AppState, list: ListId) -> Option<usize> {
             Fetch::Ready(artist) => artist.albums.len(),
             _ => return None,
         },
-        // No top-tracks data (the endpoint is gone, see `api::artist`).
-        ListId::ArtistTracks => return None,
-        _ => return None,
+        // Four fixed entries, plus the pinned playlists once loaded.
+        ListId::Library => app.library_home_len(),
+        ListId::Devices => match &app.devices.fetch {
+            Fetch::Ready(items) => items.len(),
+            _ => return None,
+        },
+        ListId::Search(n) => {
+            let s = &app.search;
+            if s.searching || s.error.is_some() || s.results.is_empty() {
+                return None;
+            }
+            match ListId::Search(n) {
+                SEARCH_TRACKS => s.results.len(),
+                // Artist and album of the selected result.
+                SEARCH_LINKS if s.selected < s.results.len() => 2,
+                _ => return None,
+            }
+        }
     })
 }
 
@@ -333,6 +358,9 @@ fn selected_mut(app: &mut AppState, list: ListId) -> Option<&mut usize> {
         ListId::PlaylistDetail => &mut app.playlist_detail.as_mut()?.selected,
         ListId::AlbumDetail => &mut app.album_detail.as_mut()?.selected,
         ListId::ArtistAlbums => &mut app.artist_detail.as_mut()?.selected,
+        ListId::Library => &mut lib.home_selected,
+        ListId::Devices => &mut app.devices.selected,
+        SEARCH_TRACKS => &mut app.search.selected,
         _ => return None,
     })
 }
@@ -439,17 +467,38 @@ fn press_hero(ctx: &mut KeyCtx<'_>, button: HeroButton) {
 }
 
 /// Selects `row`, then presses Enter on it through the screen's own handler.
+/// Search's artist/album links have no cursor: they press Alt+Right (the
+/// selected result's artist) or Ctrl+Right (its album).
 fn activate_row(ctx: &mut KeyCtx<'_>, list: ListId, row: usize) {
+    if list == SEARCH_LINKS {
+        if let Some(key) = search_link_key(ctx.app, row) {
+            ctx.app.nav.focus = Focus::Main;
+            screen_key(ctx, key);
+        }
+        return;
+    }
     if select_row(ctx.app, list, row) {
         end_filter_edit(ctx.app, list);
         screen_key(ctx, KeyEvent::from(KeyCode::Enter));
     }
 }
 
+/// The key a Search link row stands for, while the links are on screen.
+fn search_link_key(app: &AppState, row: usize) -> Option<KeyEvent> {
+    if !table_len(app, SEARCH_LINKS).is_some_and(|len| row < len) {
+        return None;
+    }
+    let modifiers = if row == 0 {
+        KeyModifiers::ALT
+    } else {
+        KeyModifiers::CONTROL
+    };
+    Some(KeyEvent::new(KeyCode::Right, modifiers))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
 
     fn ev(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
         MouseEvent {
@@ -800,15 +849,6 @@ mod tests {
     }
 
     #[test]
-    fn artist_tracks_are_always_inert() {
-        // No top-tracks data exists (see `api::artist`), so the list never has rows.
-        let mut app = detail_app(Screen::ArtistDetail);
-        set_fetch(&mut app, ListId::ArtistAlbums, Fetch::Ready(()));
-        assert_eq!(table_len(&app, ListId::ArtistTracks), None);
-        assert!(!select_row(&mut app, ListId::ArtistTracks, 0));
-    }
-
-    #[test]
     fn playlist_rows_and_hero_buttons_do_nothing_in_move_mode() {
         let mut app = detail_app(Screen::PlaylistDetail);
         set_fetch(&mut app, ListId::PlaylistDetail, Fetch::Ready(()));
@@ -861,6 +901,128 @@ mod tests {
         assert_eq!(filter_list(&app), None);
         set_fetch(&mut app, ListId::PlaylistDetail, Fetch::Ready(()));
         assert_eq!(filter_list(&app), Some(ListId::PlaylistDetail));
+    }
+
+    fn playlist(n: usize) -> crate::api::library::PlaylistSummary {
+        crate::api::library::PlaylistSummary {
+            uri: format!("spotify:playlist:{n}"),
+            name: format!("p{n}"),
+            track_count: 1,
+        }
+    }
+
+    #[test]
+    fn library_home_rows_follow_the_pinned_playlists() {
+        let mut app = app();
+        app.nav.goto(Screen::Library);
+        app.nav.focus = Focus::Sidebar;
+        app.pinned_playlists.insert("spotify:playlist:1".into());
+        // The four entries are always there; pinned rows only once loaded.
+        for fetch in [
+            Fetch::Loading,
+            Fetch::Failed("boom".into()),
+            Fetch::NotStarted,
+        ] {
+            app.library.playlists = fetch;
+            assert_eq!(table_len(&app, ListId::Library), Some(4));
+            assert!(
+                !select_row(&mut app, ListId::Library, 4),
+                "no pinned row yet"
+            );
+            assert_eq!(app.library.home_selected, 0);
+            assert_eq!(app.nav.focus, Focus::Sidebar);
+        }
+        app.library.playlists = Fetch::Ready(vec![playlist(0), playlist(1)]);
+        assert_eq!(table_len(&app, ListId::Library), Some(5));
+        assert!(!select_row(&mut app, ListId::Library, 5), "out of range");
+        assert!(select_row(&mut app, ListId::Library, 4));
+        assert_eq!(app.library.home_selected, 4);
+        assert_eq!(app.nav.focus, Focus::Main);
+        // Not on screen: inert.
+        app.nav.goto(Screen::Queue);
+        assert!(!select_row(&mut app, ListId::Library, 1));
+        assert_eq!(table_len(&app, ListId::Library), None);
+    }
+
+    #[test]
+    fn device_rows_are_inert_unless_ready_and_on_screen() {
+        let device = |n: usize| crate::api::devices::DeviceSummary {
+            id: format!("d{n}"),
+            name: format!("d{n}"),
+            kind: "Speaker".into(),
+            is_active: false,
+            volume_percent: None,
+        };
+        let mut app = app();
+        app.nav.goto(Screen::Devices);
+        app.nav.focus = Focus::Sidebar;
+        for fetch in [
+            Fetch::Loading,
+            Fetch::Failed("boom".into()),
+            Fetch::NotStarted,
+        ] {
+            app.devices.fetch = fetch;
+            assert!(!select_row(&mut app, ListId::Devices, 0));
+            assert_eq!(table_len(&app, ListId::Devices), None, "no wheel either");
+            assert_eq!(app.nav.focus, Focus::Sidebar);
+        }
+        app.devices.fetch = Fetch::Ready(vec![device(0), device(1)]);
+        assert!(!select_row(&mut app, ListId::Devices, 2), "out of range");
+        assert!(select_row(&mut app, ListId::Devices, 1));
+        assert_eq!(app.devices.selected, 1);
+        // A double click is Activate, which presses Enter (transfer).
+        assert_eq!(
+            row_op(
+                &Action::Select {
+                    list: ListId::Devices,
+                    row: 1
+                },
+                Gesture::Double
+            ),
+            Some(RowOp::Activate(ListId::Devices, 1))
+        );
+        app.nav.goto(Screen::Library);
+        assert!(!select_row(&mut app, ListId::Devices, 0), "off screen");
+    }
+
+    #[test]
+    fn search_rows_are_inert_while_searching_failed_empty_or_off_screen() {
+        let mut app = app();
+        app.nav.goto(Screen::Search);
+        app.nav.focus = Focus::Sidebar;
+        // Empty (typing clears the results), searching, failed.
+        assert!(!select_row(&mut app, SEARCH_TRACKS, 0));
+        assert_eq!(search_link_key(&app, 0), None);
+        app.search.results = vec![track(0), track(1)];
+        app.search.searching = true;
+        assert!(!select_row(&mut app, SEARCH_TRACKS, 1));
+        assert_eq!(search_link_key(&app, 0), None);
+        app.search.searching = false;
+        app.search.error = Some("rate limited".into());
+        assert!(!select_row(&mut app, SEARCH_TRACKS, 1));
+        assert_eq!(search_link_key(&app, 1), None);
+        assert_eq!(app.nav.focus, Focus::Sidebar);
+        app.search.error = None;
+        assert!(!select_row(&mut app, SEARCH_TRACKS, 2), "out of range");
+        assert!(select_row(&mut app, SEARCH_TRACKS, 1));
+        assert_eq!(app.search.selected, 1);
+        // The links have no cursor; a double click presses the key.
+        assert!(!select_row(&mut app, SEARCH_LINKS, 0));
+        assert_eq!(
+            search_link_key(&app, 0),
+            Some(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT)),
+            "artist"
+        );
+        assert_eq!(
+            search_link_key(&app, 1),
+            Some(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL)),
+            "album"
+        );
+        assert_eq!(search_link_key(&app, 2), None);
+        assert_eq!(table_len(&app, ListId::Search(2)), None, "no third column");
+        app.nav.goto(Screen::Library);
+        assert!(!select_row(&mut app, SEARCH_TRACKS, 0), "off screen");
+        assert_eq!(search_link_key(&app, 0), None);
     }
 
     #[test]

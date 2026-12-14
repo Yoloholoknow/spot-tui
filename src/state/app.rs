@@ -237,6 +237,24 @@ impl AppState {
         }
     }
 
+    /// The pinned playlists listed on the Library home under its four
+    /// entries, in the drawer's order. Shared by rendering and key handling so
+    /// they agree on what row N is.
+    pub fn library_home_pinned(&self) -> Vec<&PlaylistSummary> {
+        match &self.library.playlists {
+            Fetch::Ready(items) => items
+                .iter()
+                .filter(|p| self.pinned_playlists.contains(&p.uri))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Rows on the Library home: its four entries, then the pinned playlists.
+    pub fn library_home_len(&self) -> usize {
+        LIBRARY_ENTRIES.len() + self.library_home_pinned().len()
+    }
+
     /// Pinned tracks first, except during move mode, which needs display
     /// position to equal array position (see `PlaylistDetailState::move_mode`).
     pub fn playlist_detail_display(&self) -> Vec<(usize, &TrackResult)> {

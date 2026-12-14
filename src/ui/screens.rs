@@ -1,28 +1,72 @@
 use super::*;
 
-pub(super) fn render_library_home(frame: &mut Frame, app: &AppState, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(area);
+/// Library home (template L): the four library entries, then the pinned
+/// playlists, as large rows. Enter, or a double click, opens the row.
+pub(super) fn render_library_home(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
     frame.render_widget(
-        Paragraph::new("Library").style(Style::default().add_modifier(Modifier::BOLD)),
-        chunks[0],
+        Paragraph::new(screen_header_line("Library", None)),
+        Rect { height: 1, ..area },
     );
-    let items: Vec<ListItem> = LIBRARY_ENTRIES
+    let lib = &app.library;
+    let count = |n: Option<usize>, unit: &str| match n {
+        Some(1) => format!("1 {unit}"),
+        Some(n) => format!("{n} {unit}s"),
+        None => String::new(),
+    };
+    fn ready_len<T>(f: &Fetch<Vec<T>>) -> Option<usize> {
+        match f {
+            Fetch::Ready(v) => Some(v.len()),
+            _ => None,
+        }
+    }
+    let pinned = app.library_home_pinned();
+    let details: Vec<String> = [
+        count(ready_len(&lib.liked_songs), "song"),
+        count(ready_len(&lib.saved_albums), "album"),
+        count(ready_len(&lib.followed_artists), "artist"),
+        count(ready_len(&lib.playlists), "playlist"),
+    ]
+    .into_iter()
+    .chain(
+        pinned
+            .iter()
+            .map(|p| format!("Pinned playlist{SEP}{}", songs(p.track_count as usize))),
+    )
+    .collect();
+    let titles = LIBRARY_ENTRIES
         .iter()
-        .enumerate()
-        .map(|(i, (label, _))| {
-            if i == app.library.home_selected {
-                ListItem::new(*label)
-                    .style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-            } else {
-                ListItem::new(*label)
-            }
+        .map(|(label, _)| *label)
+        .chain(pinned.iter().map(|p| p.name.as_str()));
+    let rows: Vec<ListRow> = titles
+        .zip(&details)
+        .map(|(title, detail)| ListRow {
+            title,
+            detail,
+            active: false,
         })
         .collect();
-    let mut state = ListState::default().with_selected(Some(app.library.home_selected));
-    frame.render_stateful_widget(List::new(items), chunks[1], &mut state);
+    let selected = lib.home_selected.min(rows.len() - 1);
+    render_list_rows(
+        frame,
+        &rows,
+        ListId::Library,
+        selected,
+        hits,
+        below(area, 2),
+    );
+}
+
+/// `area` without its top `n` rows.
+fn below(area: Rect, n: u16) -> Rect {
+    let n = n.min(area.height);
+    Rect {
+        y: area.y + n,
+        height: area.height - n,
+        ..area
+    }
 }
 
 /// Track tables on the detail screens: position, title, artist, album. The
@@ -506,66 +550,57 @@ pub(super) fn render_queue(
     }
 }
 
-/// Connect devices: a plain list with the active one marked. `Shift+R`
-/// refetches; unlike the queue this does not poll (see `DevicesState`).
-pub(super) fn render_devices(
-    frame: &mut Frame,
-    app: &AppState,
-    list_state: &mut ListState,
-    area: Rect,
-) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(area);
+/// Connect devices (template L): one large row per device, the active one
+/// marked. Enter, or a double click, transfers playback; `Shift+R` refetches
+/// (unlike the queue this does not poll, see `DevicesState`).
+pub(super) fn render_devices(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
     frame.render_widget(
         Paragraph::new(screen_header_line(
             "Devices",
             Some("Enter transfer playback, Shift+R refresh"),
         )),
-        chunks[0],
+        Rect { height: 1, ..area },
     );
+    let body = below(area, 2);
     match &app.devices.fetch {
-        Fetch::NotStarted | Fetch::Loading => {
-            render_loading(frame, chunks[1]);
-        }
-        Fetch::Failed(e) => {
-            render_fetch_error(frame, chunks[1], e);
-        }
+        Fetch::NotStarted | Fetch::Loading => render_loading(frame, body),
+        Fetch::Failed(e) => render_fetch_error(frame, body, e),
         Fetch::Ready(items) if items.is_empty() => {
             render_empty_state(
                 frame,
-                chunks[1],
+                body,
                 "no devices found",
                 Some("open Spotify on another device, or press Shift+R to check again"),
             );
         }
         Fetch::Ready(items) => {
-            // The active marker keeps its accent colour even on the selected row: a span with
-            // its own colour patches over the row's selection style, which is why this uses
-            // `render_display_list_lines` rather than the plain-string variant.
-            let line = |d: &crate::api::devices::DeviceSummary| {
-                let marker = if d.is_active { "\u{25cf} " } else { "  " };
-                let volume = d
-                    .volume_percent
-                    .map(|v| format!(", {v}%"))
-                    .unwrap_or_default();
-                Line::from(vec![
-                    Span::styled(marker, Style::default().fg(ACCENT)),
-                    Span::raw(format!("{} ({}{volume})", d.name, d.kind)),
-                ])
-            };
-            let display: Vec<(usize, &crate::api::devices::DeviceSummary)> =
-                items.iter().enumerate().collect();
-            render_display_list_lines(
-                frame,
-                chunks[1],
-                &display,
-                app.devices.selected,
-                &line,
-                true,
-                list_state,
-            );
+            let details: Vec<String> = items
+                .iter()
+                .map(|d| {
+                    let mut s = d.kind.clone();
+                    if let Some(v) = d.volume_percent {
+                        s.push_str(&format!("{SEP}{v}%"));
+                    }
+                    if d.is_active {
+                        s.push_str(&format!("{SEP}playing here"));
+                    }
+                    s
+                })
+                .collect();
+            let rows: Vec<ListRow> = items
+                .iter()
+                .zip(&details)
+                .map(|(d, detail)| ListRow {
+                    title: &d.name,
+                    detail,
+                    active: d.is_active,
+                })
+                .collect();
+            let selected = app.devices.selected.min(rows.len() - 1);
+            render_list_rows(frame, &rows, ListId::Devices, selected, hits, body);
         }
     }
 }
@@ -844,30 +879,52 @@ pub(super) fn render_display_list<T>(
     );
 }
 
-pub(super) fn render_search(
-    frame: &mut Frame,
-    app: &AppState,
-    list_state: &mut ListState,
-    area: Rect,
-) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(1)])
-        .split(area);
+/// Results narrower than this show only the Tracks column.
+const SEARCH_TWO_COLUMN_MIN_WIDTH: u16 = 60;
 
+/// Search (template Q): the query field, the result-kind chip, then the
+/// results in two columns: the tracks, and the selected track's artist and
+/// album. Search only returns tracks (`api::search`) and has no key to switch
+/// result kind, so the one chip, Tracks, is a label and not a button. The
+/// artist and album rows open them on a double click, as Alt+Right and
+/// Ctrl+Right do. A click on the query field focuses it, as Tab does.
+pub(super) fn render_search(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
     // The cursor renders at its real position: Left/Right move it mid-string.
+    let field = Rect {
+        height: 3.min(area.height),
+        ..area
+    };
     let query_line = format!("/ {}", cursor_text(&app.search.query, app.search.cursor));
     frame.render_widget(
-        Paragraph::new(query_line).block(Block::default().borders(Borders::ALL).title("search")),
-        chunks[0],
+        Paragraph::new(query_line).block(Block::default().borders(Borders::ALL).title("Search")),
+        field,
     );
+    hits.add(field, Action::FilterFocus);
+    let rest = below(area, field.height);
+    if rest.is_empty() {
+        return;
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                SEARCH_CHIPS[0],
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect { height: 1, ..rest },
+    );
+    let body = below(rest, 2);
 
     if app.search.searching {
-        render_loading(frame, chunks[1]);
+        render_loading(frame, body);
         return;
     }
     if let Some(err) = &app.search.error {
-        render_fetch_error(frame, chunks[1], err);
+        render_fetch_error(frame, body, err);
         return;
     }
     if app.search.results.is_empty() {
@@ -880,26 +937,93 @@ pub(super) fn render_search(
             // (a Web API call is still to be made, not a local list to narrow).
             "press Enter to search \u{2014} this hits Spotify directly, not a live filter like Library's /"
         };
-        render_empty_state(frame, chunks[1], headline, None);
+        render_empty_state(frame, body, headline, None);
         return;
     }
 
-    let items: Vec<ListItem> = app
-        .search
-        .results
+    let (tracks_area, links_area) = if body.width >= SEARCH_TWO_COLUMN_MIN_WIDTH {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Fill(2),
+                Constraint::Length(2),
+                Constraint::Fill(1),
+            ])
+            .split(body);
+        (cols[0], Some(cols[2]))
+    } else {
+        (body, None)
+    };
+
+    let results = &app.search.results;
+    let details: Vec<String> = results
         .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let text = format!("{} \u{2014} {} [{}]", t.artist, t.title, t.album);
-            if i == app.search.selected {
-                ListItem::new(text).style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-            } else {
-                ListItem::new(text)
-            }
+        .map(|t| format!("{}{SEP}{}", t.artist, t.album))
+        .collect();
+    let rows: Vec<ListRow> = results
+        .iter()
+        .zip(&details)
+        .map(|(t, detail)| ListRow {
+            title: &t.title,
+            detail,
+            active: app.current_track_uri.as_deref() == Some(t.uri.as_str()),
         })
         .collect();
-    list_state.select(Some(app.search.selected));
-    frame.render_stateful_widget(List::new(items), chunks[1], list_state);
+    let selected = app.search.selected.min(rows.len() - 1);
+    // The chip above already says Tracks; the heading gives the count.
+    let count = match rows.len() {
+        1 => "1 result".to_string(),
+        n => format!("{n} results"),
+    };
+    render_column(frame, &count, tracks_area);
+    render_list_rows(
+        frame,
+        &rows,
+        SEARCH_TRACKS,
+        selected,
+        hits,
+        below(tracks_area, 1),
+    );
+
+    if let (Some(area), Some(track)) = (links_area, results.get(selected)) {
+        render_column(frame, "Artist & album", area);
+        let links = [
+            ListRow {
+                title: &track.artist,
+                detail: "Artist  Alt+\u{2192}",
+                active: false,
+            },
+            ListRow {
+                title: &track.album,
+                detail: "Album  Ctrl+\u{2192}",
+                active: false,
+            },
+        ];
+        // No cursor: these rows open, they are not a list to move through.
+        render_list_rows(
+            frame,
+            &links,
+            SEARCH_LINKS,
+            usize::MAX,
+            hits,
+            below(area, 1),
+        );
+    }
+}
+
+/// The result kinds Search can show, as chips. Only tracks exist.
+pub(super) const SEARCH_CHIPS: [&str; 1] = ["Tracks"];
+
+/// A results column's dim heading row.
+fn render_column(frame: &mut Frame, title: &str, area: Rect) {
+    frame.render_widget(
+        Paragraph::new(truncate_width(title, usize::from(area.width)))
+            .style(Style::default().fg(DIM)),
+        Rect {
+            height: 1.min(area.height),
+            ..area
+        },
+    );
 }
 
 #[cfg(test)]
@@ -1188,5 +1312,334 @@ mod hero_screen_tests {
         let (_, buf) = draw(160, 40, &app);
         assert!(row_of(&buf, "folk \u{2022} 3 albums").is_some());
         assert!(row_of(&buf, "record 2").is_some());
+    }
+}
+
+#[cfg(test)]
+mod list_screen_tests {
+    use super::*;
+    use crate::api::devices::DeviceSummary;
+    use crate::api::library::PlaylistSummary;
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::collections::HashSet;
+
+    fn draw(w: u16, h: u16, app: &AppState) -> (Hits, ratatui::buffer::Buffer) {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut scroll = ScrollState::default();
+        let mut images = ImageState::default();
+        terminal
+            .draw(|f| render(f, app, &mut scroll, &mut images))
+            .unwrap();
+        (scroll.hits, terminal.backend().buffer().clone())
+    }
+
+    fn any_hit(hits: &Hits, w: u16, h: u16, want: &Action) -> bool {
+        (0..h).any(|y| (0..w).any(|x| hits.at(x, y) == Some(want)))
+    }
+
+    fn row_of(buf: &ratatui::buffer::Buffer, needle: &str) -> Option<(u16, u16)> {
+        (0..buf.area.height).find_map(|y| {
+            let cells: Vec<&str> = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            let line: String = cells.concat();
+            let byte = line.find(needle)?;
+            // Cell index of the match (every cell here is one byte or one symbol).
+            let x = cells
+                .iter()
+                .scan(0, |acc, c| {
+                    let at = *acc;
+                    *acc += c.len();
+                    Some(at)
+                })
+                .position(|at| at == byte)?;
+            Some((x as u16, y))
+        })
+    }
+
+    fn playlist(n: usize) -> PlaylistSummary {
+        PlaylistSummary {
+            uri: format!("spotify:playlist:{n}"),
+            name: format!("mix {n}"),
+            track_count: 10,
+        }
+    }
+
+    fn library_app() -> AppState {
+        let pinned: HashSet<String> =
+            ["spotify:playlist:1".into(), "spotify:playlist:3".into()].into();
+        let mut app = AppState::new(false, pinned, HashSet::new(), 0);
+        app.nav.goto(Screen::Library);
+        app.library.playlists = Fetch::Ready((0..4).map(playlist).collect());
+        app
+    }
+
+    fn device(n: usize, active: bool) -> DeviceSummary {
+        DeviceSummary {
+            id: format!("d{n}"),
+            name: format!("speaker {n}"),
+            kind: "Speaker".into(),
+            is_active: active,
+            volume_percent: Some(40),
+        }
+    }
+
+    fn devices_app(fetch: Fetch<Vec<DeviceSummary>>) -> AppState {
+        let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+        app.nav.goto(Screen::Devices);
+        app.devices.fetch = fetch;
+        app
+    }
+
+    fn track(n: usize) -> TrackResult {
+        TrackResult {
+            uri: format!("spotify:track:{n}"),
+            title: format!("\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{6b4c} song {n}"),
+            artist: format!("artist {n}"),
+            album: format!("album {n}"),
+            artist_uri: String::new(),
+            album_uri: String::new(),
+        }
+    }
+
+    fn search_app() -> AppState {
+        let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+        app.nav.goto(Screen::Search);
+        app.search.client_ready = true;
+        app.search.query = "song".into();
+        app.search.cursor = 4;
+        app.search.results = (0..3).map(track).collect();
+        app
+    }
+
+    #[test]
+    fn library_home_registers_four_activate_regions_plus_pinned_playlists() {
+        let app = library_app();
+        for (w, h) in [(160, 40), (80, 24)] {
+            let (hits, buf) = draw(w, h, &app);
+            for row in 0..6 {
+                let list = ListId::Library;
+                assert!(
+                    any_hit(&hits, w, h, &Action::Activate { list, row }),
+                    "{w}x{h}: activate {row}"
+                );
+                assert!(any_hit(&hits, w, h, &Action::Select { list, row }));
+            }
+            assert!(!any_hit(
+                &hits,
+                w,
+                h,
+                &Action::Select {
+                    list: ListId::Library,
+                    row: 6
+                }
+            ));
+            for label in [
+                "Liked Songs",
+                "Saved Albums",
+                "Followed Artists",
+                "Your Playlists",
+            ] {
+                assert!(row_of(&buf, label).is_some(), "{label}");
+            }
+            // Pinned playlists only, in the drawer's order.
+            let (_, y1) = row_of(&buf, "mix 1").expect("pinned mix 1");
+            let (_, y3) = row_of(&buf, "mix 3").expect("pinned mix 3");
+            assert!(y1 < y3);
+            assert!(row_of(&buf, "mix 0").is_none(), "unpinned not listed");
+            // The row's click target is where its title is drawn.
+            let (x, y) = row_of(&buf, "Saved Albums").unwrap();
+            assert_eq!(
+                hits.at(x, y),
+                Some(&Action::Select {
+                    list: ListId::Library,
+                    row: 1
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn library_home_without_playlists_has_just_the_four_entries() {
+        let mut app = library_app();
+        app.library.playlists = Fetch::Loading;
+        let (hits, _) = draw(160, 40, &app);
+        let list = ListId::Library;
+        assert!(any_hit(&hits, 160, 40, &Action::Activate { list, row: 3 }));
+        assert!(!any_hit(&hits, 160, 40, &Action::Activate { list, row: 4 }));
+    }
+
+    #[test]
+    fn devices_click_registers_transfer() {
+        let app = devices_app(Fetch::Ready(vec![device(0, false), device(1, true)]));
+        let (hits, buf) = draw(160, 40, &app);
+        let (x, y) = row_of(&buf, "speaker 1").expect("drawn");
+        // A double click on either target activates (Enter: transfer playback).
+        assert_eq!(
+            hits.at(x, y),
+            Some(&Action::Select {
+                list: ListId::Devices,
+                row: 1
+            })
+        );
+        assert!(any_hit(
+            &hits,
+            160,
+            40,
+            &Action::Activate {
+                list: ListId::Devices,
+                row: 1
+            }
+        ));
+        // The active device is marked in its gutter.
+        let marker = (0..x).map(|cx| buf[(cx, y)].symbol()).collect::<String>();
+        assert!(marker.contains('\u{25cf}'), "{marker:?}");
+    }
+
+    #[test]
+    fn devices_register_no_rows_until_ready() {
+        for fetch in [
+            Fetch::NotStarted,
+            Fetch::Loading,
+            Fetch::Failed("boom".into()),
+            Fetch::Ready(Vec::new()),
+        ] {
+            let (hits, _) = draw(160, 40, &devices_app(fetch));
+            let rows = (0..40).any(|y| {
+                (0..160).any(|x| {
+                    matches!(
+                        hits.at(x, y),
+                        Some(Action::Select { .. } | Action::Activate { .. })
+                    )
+                })
+            });
+            assert!(!rows);
+        }
+    }
+
+    #[test]
+    fn search_chips_register_filters() {
+        // Search returns only tracks and has no key to switch result kind, so
+        // the one chip is a label: it must not register an action. The query
+        // field registers focus (as Tab), and both result columns register rows.
+        let app = search_app();
+        let (hits, buf) = draw(160, 40, &app);
+        let (x, y) = row_of(&buf, SEARCH_CHIPS[0]).expect("chip drawn");
+        assert_eq!(
+            hits.at(x, y),
+            None,
+            "a chip with no key path is not clickable"
+        );
+        let (qx, qy) = row_of(&buf, "/ song").expect("query drawn");
+        assert_eq!(hits.at(qx, qy), Some(&Action::FilterFocus));
+        for row in 0..3 {
+            let list = SEARCH_TRACKS;
+            assert!(any_hit(&hits, 160, 40, &Action::Select { list, row }));
+        }
+        // The links column, right of the tracks: its rows hold the selected
+        // track's artist, then its album (both also appear in the tracks'
+        // detail lines, so look only right of the column heading).
+        let (lx, _) = row_of(&buf, "Artist & album").expect("links heading");
+        let right_of = |needle: &str| {
+            (0..40u16).find_map(|y| {
+                (lx..160u16)
+                    .find(|&x| {
+                        let s: String = (x..160).map(|cx| buf[(cx, y)].symbol()).collect();
+                        s.starts_with(needle)
+                    })
+                    .map(|x| (x, y))
+            })
+        };
+        let (ax, ay) = right_of("artist 0").expect("selected track's artist link");
+        let (bx, by) = right_of("album 0").expect("album link");
+        assert!(ay < by);
+        assert_eq!(
+            hits.at(ax, ay),
+            Some(&Action::Select {
+                list: SEARCH_LINKS,
+                row: 0
+            })
+        );
+        assert_eq!(
+            hits.at(bx, by),
+            Some(&Action::Select {
+                list: SEARCH_LINKS,
+                row: 1
+            })
+        );
+        // The tracks column comes first.
+        let (tx, _) = row_of(&buf, "song 0").unwrap();
+        assert!(tx < ax);
+    }
+
+    #[test]
+    fn search_keeps_its_loading_empty_and_error_states() {
+        let mut app = search_app();
+        app.search.searching = true;
+        let (hits, buf) = draw(160, 40, &app);
+        assert!(row_of(&buf, "loading").is_some());
+        assert!(!any_hit(
+            &hits,
+            160,
+            40,
+            &Action::Select {
+                list: SEARCH_TRACKS,
+                row: 0
+            }
+        ));
+        let mut app = search_app();
+        app.search.error = Some("rate limited".into());
+        let (_, buf) = draw(160, 40, &app);
+        assert!(row_of(&buf, "rate limited").is_some());
+        let mut app = search_app();
+        app.search.results.clear();
+        let (hits, buf) = draw(160, 40, &app);
+        assert!(row_of(&buf, "press Enter to search").is_some());
+        assert!(!any_hit(
+            &hits,
+            160,
+            40,
+            &Action::Select {
+                list: SEARCH_LINKS,
+                row: 0
+            }
+        ));
+    }
+
+    #[test]
+    fn list_screens_draw_no_colour_fills() {
+        let screens = [
+            library_app(),
+            devices_app(Fetch::Ready(vec![device(0, true)])),
+            search_app(),
+        ];
+        for app in screens {
+            let (_, buf) = draw(160, 40, &app);
+            // The main area (rail and panel excluded) has no background colour.
+            for y in 0..37 {
+                for x in 6..126 {
+                    assert_eq!(buf[(x, y)].bg, ratatui::style::Color::Reset, "({x},{y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn list_screens_render_at_every_size_without_panicking() {
+        let mut help = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+        help.nav.goto(Screen::Help);
+        let apps = [
+            library_app(),
+            devices_app(Fetch::Ready((0..30).map(|n| device(n, n == 3)).collect())),
+            devices_app(Fetch::Loading),
+            search_app(),
+            help,
+        ];
+        for mut app in apps {
+            for (w, h) in [(160, 40), (80, 24), (40, 10), (1, 1)] {
+                app.devices.selected = 29;
+                app.library.home_selected = 5;
+                app.search.selected = 2;
+                draw(w, h, &app);
+            }
+        }
     }
 }

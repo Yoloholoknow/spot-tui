@@ -4,8 +4,13 @@ use super::*;
 /// scannable, so this is the one place that breaks the spacing grid.
 pub(super) const HELP_KEY_WIDTH: usize = 14;
 /// Below this main-area width Help is one scrolling column instead of two: two
-/// columns need roughly 118 terminal columns once the sidebar is counted.
+/// columns need roughly 118 terminal columns once the rail is counted.
 pub(super) const HELP_TWO_COLUMN_MIN_WIDTH: u16 = 96;
+/// From this main-area width Help is three columns (about 46 cells each). The
+/// panel is hidden on Help, so a 160-column terminal gives 154.
+pub(super) const HELP_THREE_COLUMN_MIN_WIDTH: u16 = 144;
+/// Blank cells between two Help columns.
+const HELP_COLUMN_GAP: u16 = 4;
 
 /// Keep in sync with the key handlers in `input/`. Search is excluded from
 /// opening Help with `?` (every printable key must reach the query box), so
@@ -14,8 +19,11 @@ pub(super) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Global",
         &[
-            ("Tab", "switch focus between Sidebar and Main"),
-            ("Esc", "back one level; at the root, focus moves to Sidebar"),
+            ("Tab", "switch focus between the rail and the main area"),
+            (
+                "Esc",
+                "back one level; at the root, focus moves to the rail",
+            ),
             ("?", "this screen (not while typing in Search or a filter)"),
             (
                 "Shift+Q",
@@ -50,11 +58,48 @@ pub(super) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "s",
-                "cycle shuffle like Spotify's own button: off, then shuffle, then smart shuffle (\u{2726} on the playbar), then off. Works from any screen (not while typing in Search or a filter). Shuffle stays on when you start a different playlist or album. Smart shuffle mixes recommended songs from outside the playlist into the order, like Spotify's own apps (playlists only)",
+                "cycle shuffle like Spotify's own button: off, then shuffle, then smart shuffle, then off. Works from any screen (not while typing in Search or a filter). Shuffle stays on when you start a different playlist or album. Smart shuffle mixes recommended songs from outside the playlist into the order, like Spotify's own apps (playlists only)",
             ),
             (
                 "r",
-                "cycle repeat: off, then the whole album/playlist, then this one song, then off. The playbar always shows \u{21c4} (shuffle) and \u{21bb} (repeat, \u{21bb}1 for this song) -- bright when on, dim when off",
+                "cycle repeat: off, then the whole album/playlist, then this one song, then off",
+            ),
+            (
+                "(toggle icons)",
+                "the now-playing panel shows \u{2665} (liked), \u{21c4} (shuffle) and \u{21bb} (repeat); when the panel is hidden they sit in the bottom bar if it has room. Dim is off, accent is on, bold is smart shuffle, bold underlined is repeat this song",
+            ),
+        ],
+    ),
+    (
+        "Mouse",
+        &[
+            (
+                "click",
+                "select a row; press a button: the rail's screen icons and playlists drawer, play/pause, previous, next, \u{2665}, \u{21c4}, \u{21bb}",
+            ),
+            (
+                "double-click",
+                "play or open the row, as Enter does: play a track, open a playlist, album or artist, transfer playback to a device",
+            ),
+            (
+                "wheel",
+                "move through the list under the pointer, as \u{2191} / \u{2193}",
+            ),
+            (
+                "drag",
+                "the seek bar seeks where you let go; the volume bar follows the drag",
+            ),
+            (
+                "click (more)",
+                "a lyric line seeks to it; a sortable column header sorts (o); a list's title opens its filter (/); a panel queue row skips to it; Search's query field takes your typing",
+            ),
+            (
+                "b / \\",
+                "keys for the playlists drawer and the now-playing panel (the drawer is also on the rail)",
+            ),
+            (
+                "Shift+drag",
+                "select text: the app captures the mouse, so a plain drag does not select. Hold Shift (Option in macOS Terminal and iTerm2) while dragging",
             ),
         ],
     ),
@@ -69,7 +114,7 @@ pub(super) const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "Sidebar (Now Playing, Search, Library, Liked Songs, Queue, Devices, then your playlists)",
+        "Rail and playlists drawer (Now Playing, Search, Library, Liked Songs, Queue, Devices, then your playlists)",
         &[
             ("\u{2191} / \u{2193}", "move cursor"),
             ("Enter / \u{2192}", "open the selected entry or playlist"),
@@ -334,65 +379,59 @@ pub(super) fn help_section_lines(
     lines
 }
 
-/// Index of the first section in column 2, chosen so the columns have as equal a
-/// rendered height as possible (sections run 2 to 10 rows, so an even section
-/// count is not an even height). Greedy: fill column 1 until adding a section
-/// would reach half the total height.
-pub(super) fn help_column_split(section_heights: &[usize]) -> usize {
+/// Where each column after the first starts (a section index), chosen so the
+/// `columns` columns have as equal a rendered height as possible (sections run
+/// 2 to 10 rows, so an even section count is not an even height). Greedy:
+/// column `c` ends once the running height reaches `c / columns` of the total.
+pub(super) fn help_column_splits(section_heights: &[usize], columns: usize) -> Vec<usize> {
     let total: usize = section_heights.iter().sum();
-    let target = total / 2;
+    let mut splits = Vec::new();
     let mut running = 0;
-    for (i, h) in section_heights.iter().enumerate() {
-        running += h;
-        if running >= target {
-            return i + 1;
+    let mut i = 0;
+    for c in 1..columns.max(1) {
+        let target = total * c / columns;
+        while i < section_heights.len() && (running < target || running == 0) {
+            running += section_heights[i];
+            i += 1;
         }
+        splits.push(i);
     }
-    section_heights.len()
+    splits
 }
 
+/// Help: one, two or three columns by width, all scrolled together. The
+/// panel is hidden on this screen (`shell::panel_shown`), so it gets the width.
 pub(super) fn render_help(frame: &mut Frame, area: Rect, offset: &mut u16) {
-    let shell = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(area);
-    frame.render_widget(
-        Paragraph::new(screen_header_line("Keybinds", None)),
-        shell[0],
-    );
-    let body_area = shell[1];
-
-    if body_area.width < HELP_TWO_COLUMN_MIN_WIDTH {
-        let width = body_area.width as usize;
-        let mut lines: Vec<Line> = Vec::new();
-        for &(title, rows) in HELP_SECTIONS {
-            if !lines.is_empty() {
-                lines.push(Line::from(""));
-            }
-            lines.extend(help_section_lines(title, rows, width));
-        }
-        let max_offset = (lines.len() as u16).saturating_sub(body_area.height);
-        *offset = (*offset).min(max_offset);
-        frame.render_widget(Paragraph::new(lines).scroll((*offset, 0)), body_area);
+    if area.is_empty() {
         return;
     }
-
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(4),
-            Constraint::Min(1),
-        ])
-        .split(body_area);
-    let col_width = cols[0].width as usize;
+    frame.render_widget(
+        Paragraph::new(screen_header_line("Keybinds", None)),
+        Rect { height: 1, ..area },
+    );
+    let body_area = Rect {
+        y: area.y + 1,
+        height: area.height - 1,
+        ..area
+    };
+    let columns: u16 = if body_area.width >= HELP_THREE_COLUMN_MIN_WIDTH {
+        3
+    } else if body_area.width >= HELP_TWO_COLUMN_MIN_WIDTH {
+        2
+    } else {
+        1
+    };
+    let gaps = HELP_COLUMN_GAP * (columns - 1);
+    let col_width = body_area.width.saturating_sub(gaps) / columns;
 
     let section_lines: Vec<Vec<Line>> = HELP_SECTIONS
         .iter()
-        .map(|&(title, rows)| help_section_lines(title, rows, col_width))
+        .map(|&(title, rows)| help_section_lines(title, rows, usize::from(col_width)))
         .collect();
     let section_heights: Vec<usize> = section_lines.iter().map(Vec::len).collect();
-    let split = help_column_split(&section_heights);
+    let mut bounds = vec![0];
+    bounds.extend(help_column_splits(&section_heights, usize::from(columns)));
+    bounds.push(section_lines.len());
 
     let build_column = |sections: &[Vec<Line<'static>>]| -> Vec<Line<'static>> {
         let mut out = Vec::new();
@@ -404,14 +443,23 @@ pub(super) fn render_help(frame: &mut Frame, area: Rect, offset: &mut u16) {
         }
         out
     };
-    let col1 = build_column(&section_lines[..split]);
-    let col2 = build_column(&section_lines[split..]);
-    let tallest = col1.len().max(col2.len()) as u16;
+    let built: Vec<Vec<Line>> = bounds
+        .windows(2)
+        .map(|w| build_column(&section_lines[w[0]..w[1]]))
+        .collect();
+    let tallest = built.iter().map(Vec::len).max().unwrap_or(0) as u16;
     let max_offset = tallest.saturating_sub(body_area.height);
     *offset = (*offset).min(max_offset);
 
-    frame.render_widget(Paragraph::new(col1).scroll((*offset, 0)), cols[0]);
-    frame.render_widget(Paragraph::new(col2).scroll((*offset, 0)), cols[2]);
+    for (c, lines) in built.into_iter().enumerate() {
+        let x = body_area.x + c as u16 * (col_width + HELP_COLUMN_GAP);
+        let rect = Rect {
+            x,
+            width: col_width,
+            ..body_area
+        };
+        frame.render_widget(Paragraph::new(lines).scroll((*offset, 0)), rect);
+    }
 }
 
 #[cfg(test)]
@@ -423,21 +471,133 @@ mod help_column_split_tests {
         // total=21, half=10.5 -- splitting after the 3rd section (15 vs
         // 6) is closer to even than after the 2nd (5 vs 16) despite
         // being an uneven *section* count either way.
-        assert_eq!(help_column_split(&[2, 3, 10, 4, 2]), 3);
+        assert_eq!(help_column_splits(&[2, 3, 10, 4, 2], 2), vec![3]);
     }
 
     #[test]
     fn even_heights_split_down_the_middle() {
-        assert_eq!(help_column_split(&[5, 5, 5, 5]), 2);
+        assert_eq!(help_column_splits(&[5, 5, 5, 5], 2), vec![2]);
     }
 
     #[test]
     fn no_sections_is_a_no_op_split() {
-        assert_eq!(help_column_split(&[]), 0);
+        assert_eq!(help_column_splits(&[], 2), vec![0]);
     }
 
     #[test]
     fn a_single_section_all_goes_in_column_one() {
-        assert_eq!(help_column_split(&[5]), 1);
+        assert_eq!(help_column_splits(&[5], 2), vec![1]);
+    }
+}
+
+#[cfg(test)]
+mod help_screen_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::collections::HashSet;
+
+    fn draw_help(w: u16, h: u16) -> ratatui::buffer::Buffer {
+        let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+        app.nav.goto(Screen::Help);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut scroll = ScrollState::default();
+        let mut images = ImageState::default();
+        terminal
+            .draw(|f| render(f, &app, &mut scroll, &mut images))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn help_hides_the_panel() {
+        let area = Rect::new(0, 0, 200, 50);
+        assert!(shell::shell_areas(area, true, Screen::Help).panel.is_none());
+        assert!(
+            shell::shell_areas(area, true, Screen::Library)
+                .panel
+                .is_some()
+        );
+        // So the main area gets the full width beside the rail.
+        let main = shell::shell_areas(area, true, Screen::Help).main;
+        assert_eq!(main.width, 200 - shell::RAIL_WIDTH);
+    }
+
+    #[test]
+    fn help_lists_the_mouse_section() {
+        let mouse = HELP_SECTIONS
+            .iter()
+            .find(|(title, _)| *title == "Mouse")
+            .map(|(_, rows)| *rows)
+            .expect("a Mouse section");
+        let text: String = mouse
+            .iter()
+            .map(|(k, d)| format!("{k} {d}\n"))
+            .collect::<String>()
+            .to_lowercase();
+        for needle in [
+            "double-click",
+            "wheel",
+            "drag",
+            "seek",
+            "volume",
+            "rail",
+            "drawer",
+            "panel",
+            "shift",
+            "option",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        // Right click does nothing yet (see `input::mouse::row_op`), so Help
+        // must not claim it.
+        assert!(!text.contains("right-click") && !text.contains("right click"));
+        // Every section's text is current: no playbar, no fullscreen.
+        for (title, rows) in HELP_SECTIONS {
+            for (k, d) in *rows {
+                let all = format!("{title} {k} {d}").to_lowercase();
+                assert!(!all.contains("playbar"), "{all}");
+                assert!(!all.contains("fullscreen"), "{all}");
+            }
+        }
+        // And it is drawn.
+        let buf = draw_help(160, 120);
+        let drawn = (0..buf.area.height).any(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .contains("Mouse")
+        });
+        assert!(drawn);
+    }
+
+    #[test]
+    fn help_uses_three_columns_when_wide() {
+        // 160 wide: rail 6, no panel, 154 for Help.
+        let buf = draw_help(160, 40);
+        let width = 154u16;
+        let col = (width - 2 * HELP_COLUMN_GAP) / 3;
+        // Rows 1.. down to the bottom bar (the last three rows).
+        let body = 1..37u16;
+        for c in 1..3u16 {
+            let start = 6 + c * (col + HELP_COLUMN_GAP);
+            for x in start - HELP_COLUMN_GAP..start {
+                assert!(
+                    body.clone().all(|y| buf[(x, y)].symbol() == " "),
+                    "gap before column {c} at x={x}"
+                );
+            }
+            assert!(
+                body.clone().any(|y| buf[(start, y)].symbol() != " "),
+                "column {c} has text"
+            );
+        }
+        assert_eq!(help_column_splits(&[4, 4, 4, 4, 4, 4], 3), vec![2, 4]);
+    }
+
+    #[test]
+    fn help_renders_at_every_size_without_panicking() {
+        for (w, h) in [(160, 40), (120, 30), (80, 24), (40, 10), (1, 1)] {
+            draw_help(w, h);
+        }
     }
 }

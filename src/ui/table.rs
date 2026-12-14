@@ -243,6 +243,7 @@ pub(super) fn render_table(
         } else {
             " "
         };
+        let lead = if k == selected { "\u{258c}" } else { " " };
         let text_style = if playing {
             Style::default().fg(ACCENT)
         } else {
@@ -250,9 +251,13 @@ pub(super) fn render_table(
         };
         let lines: Vec<Line> = (0..row_h)
             .map(|l| {
-                let gutter = if l == 0 { marker } else { " " };
+                let gutter = if l == 0 {
+                    format!("{lead}{marker}")
+                } else {
+                    format!("{lead} ")
+                };
                 let mut spans = vec![Span::styled(
-                    fit(gutter, GUTTER),
+                    fit(&gutter, GUTTER),
                     Style::default().fg(ACCENT),
                 )];
                 for (n, &(i, _, w)) in cols.iter().enumerate() {
@@ -272,7 +277,7 @@ pub(super) fn render_table(
             })
             .collect();
         let row_style = if k == selected {
-            Style::default().add_modifier(Modifier::REVERSED)
+            Style::default().add_modifier(Modifier::BOLD)
         } else {
             Style::default()
         };
@@ -402,16 +407,24 @@ mod tests {
         );
         assert!(row_text(&buf, TABLE_CHROME + 2).contains("song 9"));
         let cell = &buf[(20, TABLE_CHROME + 2)];
-        assert!(cell.modifier.contains(Modifier::REVERSED), "cursor row");
+        assert_eq!(
+            buf[(0, TABLE_CHROME + 2)].symbol(),
+            "\u{258c}",
+            "cursor bar"
+        );
+        assert!(cell.modifier.contains(Modifier::BOLD), "cursor row");
+        assert!(!cell.modifier.contains(Modifier::REVERSED));
         assert_eq!(cell.bg, ratatui::style::Color::Reset, "no colour fill");
     }
 
     #[test]
     fn markers_show_playing_and_pinned_rows() {
         let (_, buf) = draw(60, 10, &COLS, &rows(3), 0);
-        assert_eq!(buf[(0, TABLE_CHROME + 1)].symbol(), "\u{25b6}");
-        assert_eq!(buf[(0, TABLE_CHROME + 2)].symbol(), "*");
-        assert_eq!(buf[(0, TABLE_CHROME)].symbol(), " ");
+        assert_eq!(buf[(1, TABLE_CHROME + 1)].symbol(), "\u{25b6}");
+        assert_eq!(buf[(1, TABLE_CHROME + 2)].symbol(), "*");
+        assert_eq!(buf[(1, TABLE_CHROME)].symbol(), " ");
+        // The cursor row (0) has the bar beside its marker.
+        assert_eq!(buf[(0, TABLE_CHROME)].symbol(), "\u{258c}");
     }
 
     #[test]

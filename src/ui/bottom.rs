@@ -4,12 +4,16 @@ use super::hit::Hits;
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
-const PREV: &str = "\u{23ee}";
-const NEXT: &str = "\u{23ed}";
+// Two-cell glyphs from the Geometric Shapes block, so every button has the same
+// width in any font (the media-control emoji fall back to wider glyphs).
+const PREV: &str = "|\u{25c0}";
+const NEXT: &str = "\u{25b6}|";
+const PLAY: &str = "\u{25b6} ";
+const PAUSE: &str = "\u{25ae}\u{25ae}";
 const TRACK: &str = "\u{2501}";
 const THUMB: &str = "\u{25cf}";
 /// Each transport button's click target, wider than its one-column glyph.
-const BUTTON_W: u16 = 3;
+const BUTTON_W: u16 = 4;
 const VOLUME_BAR_W: u16 = 10;
 
 /// Bottom of the shell: `area` is the bottom bar plus the hint row. From the
@@ -65,7 +69,7 @@ fn render_transport(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Re
         return;
     }
     let right = area.right();
-    let mut x = area.x.saturating_add(1);
+    let mut x = area.x;
     // Places `text` at `x` if it fits and advances past it plus `gap`.
     let put = |frame: &mut Frame, x: &mut u16, w: u16, content: Line<'static>, gap: u16| {
         if w == 0 || x.saturating_add(w) > right {
@@ -78,9 +82,9 @@ fn render_transport(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Re
     };
 
     let play = if app.playing == Some(true) {
-        "\u{23f8}"
+        PAUSE
     } else {
-        "\u{25b6}"
+        PLAY
     };
     for (glyph, action) in [
         (PREV, Action::Prev),

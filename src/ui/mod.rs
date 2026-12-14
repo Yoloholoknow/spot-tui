@@ -207,6 +207,9 @@ pub fn render_signed_out(frame: &mut Frame, note: Option<&str>) {
     );
 }
 
+/// Columns of padding on each side of the main area's content.
+const MAIN_PAD: u16 = 2;
+
 pub fn render(
     frame: &mut Frame,
     app: &AppState,
@@ -225,6 +228,13 @@ pub fn render(
         .border_style(focus_border_style(app.nav.focus == Focus::Main));
     let main_area = main_block.inner(shell.main);
     frame.render_widget(main_block, shell.main);
+    // Breathing room between the rail's rule and the content, and before the
+    // panel's rule.
+    let main_area = Rect {
+        x: main_area.x.saturating_add(MAIN_PAD),
+        width: main_area.width.saturating_sub(MAIN_PAD * 2),
+        ..main_area
+    };
 
     match app.nav.top() {
         Screen::Search => render_search(frame, app, &mut scroll.hits, main_area),
@@ -595,7 +605,6 @@ mod shell_render_tests {
             Action::None
                 | Action::Scroll(ScrollArea::Drawer)
                 | Action::Goto(_)
-                | Action::OpenDrawer
                 | Action::PlayPause
                 | Action::Next
                 | Action::Prev

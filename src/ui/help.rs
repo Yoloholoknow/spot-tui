@@ -581,12 +581,12 @@ mod help_screen_tests {
     fn help_uses_three_columns_when_wide() {
         // 160 wide: rail 10, no panel, 150 for Help.
         let buf = draw_help(160, 40);
-        let width = 150u16;
+        let width = 146u16;
         let col = (width - 2 * HELP_COLUMN_GAP) / 3;
         // Rows 1.. down to the bottom bar (the last three rows).
         let body = 1..37u16;
         for c in 1..3u16 {
-            let start = 10 + c * (col + HELP_COLUMN_GAP);
+            let start = 12 + c * (col + HELP_COLUMN_GAP);
             for x in start - HELP_COLUMN_GAP..start {
                 assert!(
                     body.clone().all(|y| buf[(x, y)].symbol() == " "),

@@ -27,6 +27,8 @@ pub struct ListRow<'a> {
 /// Cells before the title: the active marker and a space.
 const GUTTER: u16 = 2;
 const ACTIVE_MARKER: &str = "\u{25cf}";
+/// The cursor row's gutter bar.
+const CURSOR_BAR: &str = "\u{258c}";
 /// Two-cell rows need room for at least this many cell rows, else every row
 /// is one cell with the detail beside the title.
 const TALL_ROWS_MIN_HEIGHT: u16 = 4;
@@ -68,9 +70,15 @@ pub(super) fn render_list_rows(
             height: row_h,
             ..area
         };
-        let marker = if row.active { ACTIVE_MARKER } else { "" };
+        let marker = if row.active { ACTIVE_MARKER } else { " " };
+        // The cursor is a bar in the gutter and bold text, not a filled or
+        // inverted row: it has to read on a transparent terminal.
+        let lead = if k == selected { CURSOR_BAR } else { " " };
         let gutter = Span::styled(
-            format!("{marker:<width$}", width = usize::from(gutter_w)),
+            format!(
+                "{lead}{marker:<width$}",
+                width = usize::from(gutter_w).saturating_sub(1)
+            ),
             Style::default().fg(ACCENT),
         );
         let title_style = if row.active {
@@ -84,7 +92,10 @@ pub(super) fn render_list_rows(
             vec![
                 Line::from(vec![gutter, Span::styled(title, title_style)]),
                 Line::from(vec![
-                    Span::raw(" ".repeat(usize::from(gutter_w))),
+                    Span::styled(
+                        format!("{lead:<width$}", width = usize::from(gutter_w)),
+                        Style::default().fg(ACCENT),
+                    ),
                     Span::styled(truncate_width(row.detail, text_w), dim),
                 ]),
             ]
@@ -100,7 +111,7 @@ pub(super) fn render_list_rows(
             vec![Line::from(spans)]
         };
         let row_style = if k == selected {
-            Style::default().add_modifier(Modifier::REVERSED)
+            Style::default().add_modifier(Modifier::BOLD)
         } else {
             Style::default()
         };
@@ -188,16 +199,18 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_is_reverse_video_without_a_fill() {
+    fn the_cursor_is_a_gutter_bar_and_bold_without_a_fill() {
         let rows = named(&["a", "b"]);
         let (_, buf) = draw(20, 6, &rows, 1);
+        assert_eq!(buf[(0, 2)].symbol(), CURSOR_BAR);
+        assert_eq!(buf[(0, 0)].symbol(), " ");
         let cell = &buf[(5, 2)];
-        assert!(cell.modifier.contains(Modifier::REVERSED));
+        assert!(cell.modifier.contains(Modifier::BOLD));
         assert_eq!(cell.bg, Color::Reset, "no colour fill");
-        assert!(!buf[(5, 0)].modifier.contains(Modifier::REVERSED));
-        // Out of range: no cursor at all.
+        // Never inverted, and out of range: no bar at all.
         let (_, buf) = draw(20, 6, &rows, usize::MAX);
         for y in 0..6 {
+            assert_ne!(buf[(0, y)].symbol(), CURSOR_BAR);
             assert!(!buf[(5, y)].modifier.contains(Modifier::REVERSED));
         }
     }
@@ -217,8 +230,8 @@ mod tests {
             },
         ];
         let (_, buf) = draw(20, 6, &rows, 0);
-        assert_eq!(buf[(0, 0)].symbol(), " ");
-        assert_eq!(buf[(0, 1)].symbol(), ACTIVE_MARKER);
+        assert_eq!(buf[(1, 0)].symbol(), " ");
+        assert_eq!(buf[(1, 1)].symbol(), ACTIVE_MARKER);
     }
 
     #[test]

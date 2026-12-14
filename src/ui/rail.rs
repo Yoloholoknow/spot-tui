@@ -21,8 +21,6 @@ fn rail_icon(screen: Screen) -> (&'static str, &'static str) {
     }
 }
 
-const DRAWER_ICON: (&str, &str) = ("\u{2630}", "Lists");
-
 /// One rail entry: its glyph rows centred in `rect`, and the click target.
 fn rail_item(
     frame: &mut Frame,
@@ -55,7 +53,7 @@ fn rail_item(
     hits.add(hit_rect, action);
 }
 
-/// The icon rail: a drawer button, then one entry per `SIDEBAR_ENTRIES` row.
+/// The icon rail: one entry per `SIDEBAR_ENTRIES` row.
 /// Those are `sidebar_rows` 0..6, so the keyboard cursor (`sidebar_sel`) sits
 /// here while it is on a menu row.
 pub(super) fn render_rail(frame: &mut Frame, app: &AppState, hits: &mut Hits, area: Rect) {
@@ -79,7 +77,7 @@ pub(super) fn render_rail(frame: &mut Frame, app: &AppState, hits: &mut Hits, ar
         return;
     }
 
-    let count = SIDEBAR_ENTRIES.len() as u16 + 1;
+    let count = SIDEBAR_ENTRIES.len() as u16;
     // Glyph, label and a gap when there is room; glyph and label; glyph only.
     let step: u16 = if inner.height >= count * 3 {
         3
@@ -99,16 +97,8 @@ pub(super) fn render_rail(frame: &mut Frame, app: &AppState, hits: &mut Hits, ar
         Some((r, Rect::new(area.x, y, area.width, item_h)))
     };
 
-    if let Some((r, hit)) = slot(0) {
-        let style = if app.drawer_open {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        };
-        rail_item(frame, hits, r, hit, DRAWER_ICON, style, Action::OpenDrawer);
-    }
     for (i, (_, screen)) in SIDEBAR_ENTRIES.iter().enumerate() {
-        let Some((r, hit)) = slot(i as u16 + 1) else {
+        let Some((r, hit)) = slot(i as u16) else {
             break;
         };
         let mut style = Style::default();
@@ -133,6 +123,9 @@ pub(super) fn render_rail(frame: &mut Frame, app: &AppState, hits: &mut Hits, ar
 /// Where the drawer sits: the left edge of the main area, full height.
 pub(super) fn drawer_rect(main: Rect) -> Rect {
     Rect {
+        // Under the main area's top rule, like the content it covers.
+        y: main.y.saturating_add(1),
+        height: main.height.saturating_sub(1),
         width: DRAWER_WIDTH.min(main.width),
         ..main
     }
@@ -216,20 +209,22 @@ pub(super) fn render_drawer(frame: &mut Frame, app: &AppState, hits: &mut Hits, 
 
     for (row, (i, p)) in playlists.iter().skip(offset).take(visible).enumerate() {
         let y = list.y.saturating_add(row as u16);
-        let marker = if app.pinned_playlists.contains(&p.uri) {
-            "* "
-        } else {
-            "  "
+        let cursor = focused && app.sidebar_sel == *i;
+        let marker = match (cursor, app.pinned_playlists.contains(&p.uri)) {
+            (true, true) => "\u{258c}*",
+            (true, false) => "\u{258c} ",
+            (false, true) => " *",
+            (false, false) => "  ",
         };
         let mut style = Style::default();
         if open_uri == Some(p.uri.as_str()) {
             style = style.fg(ACCENT).add_modifier(Modifier::BOLD);
         }
-        if focused && app.sidebar_sel == *i {
-            style = style.add_modifier(Modifier::REVERSED);
+        if cursor {
+            style = style.add_modifier(Modifier::BOLD);
         }
         frame.render_widget(
-            Paragraph::new(truncate_width(&format!("{marker}{}", p.name), w)).style(style),
+            Paragraph::new(truncate_width(&format!("{marker} {}", p.name), w)).style(style),
             Rect::new(list.x, y, list.width, 1),
         );
         hits.add(
@@ -281,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn rail_registers_six_goto_regions_and_a_drawer_button() {
+    fn rail_registers_six_goto_regions() {
         let app = app();
         let hits = draw(6, 21, &app, render_rail);
         let found = actions_in(&hits, Rect::new(0, 0, 6, 21));
@@ -297,7 +292,6 @@ mod tests {
         for s in want {
             assert!(gotos.contains(&s), "missing Goto({s:?})");
         }
-        assert!(found.contains(&Action::OpenDrawer));
     }
 
     #[test]

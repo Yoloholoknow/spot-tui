@@ -450,12 +450,6 @@ fn dispatch(ctx: &mut KeyCtx<'_>, action: Action, gesture: Gesture, origin: Opti
         Action::Prev => {
             let _ = ctx.spirc.prev();
         }
-        Action::OpenDrawer => {
-            common::toggle_drawer(ctx.app);
-            if ctx.app.drawer_open {
-                ctx.svc.ensure_loaded(ctx.app, Screen::YourPlaylists);
-            }
-        }
         Action::ToggleLike => now_playing::toggle_like(ctx),
         Action::ToggleShuffle => cycle_shuffle(ctx.app, ctx.spirc),
         Action::ToggleRepeat => cycle_repeat(ctx.app, ctx.spirc),
@@ -1454,7 +1448,6 @@ mod tests {
                     list: ListId::Liked,
                     row: 0,
                 },
-                Action::OpenDrawer,
                 Action::None,
             ] {
                 for g in [
@@ -1927,7 +1920,6 @@ mod tests {
             Action::ToggleShuffle,
             Action::ToggleRepeat,
             Action::ToggleLike,
-            Action::OpenDrawer,
             Action::SortBy(0),
             Action::FilterFocus,
             Action::Goto(Screen::Queue),

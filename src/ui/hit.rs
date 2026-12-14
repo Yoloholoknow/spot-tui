@@ -11,7 +11,6 @@ use ratatui::layout::Rect;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Goto(Screen),
-    OpenDrawer,
     PlayPause,
     Next,
     Prev,

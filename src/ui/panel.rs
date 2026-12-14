@@ -127,7 +127,7 @@ pub(super) fn render_panel(
                 break;
             }
             let r = Rect::new(x, y, TOGGLE_W, 1);
-            frame.render_widget(Paragraph::new(format!(" {glyph} ")).style(style), r);
+            frame.render_widget(Paragraph::new(format!("{glyph}  ")).style(style), r);
             hits.add(r, action);
             x += TOGGLE_W;
         }

@@ -254,12 +254,12 @@ mod credit_split_tests {
 }
 
 #[cfg(test)]
-mod stage_tests {
+pub(in crate::ui) mod stage_tests {
     use super::*;
     use crate::lyrics::LyricLine;
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
-    fn synced(texts: &[&str]) -> LyricsState {
+    pub(in crate::ui) fn synced(texts: &[&str]) -> LyricsState {
         LyricsState::Synced(
             texts
                 .iter()
@@ -273,7 +273,7 @@ mod stage_tests {
         )
     }
 
-    fn app_with(lyrics: LyricsState, current: Option<usize>) -> AppState {
+    pub(in crate::ui) fn app_with(lyrics: LyricsState, current: Option<usize>) -> AppState {
         let mut app = AppState::new(false, Default::default(), Default::default(), 0);
         app.track_artist = Some("Some Artist".into());
         app.track_title = Some("Some Title".into());

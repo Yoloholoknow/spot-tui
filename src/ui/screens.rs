@@ -1058,14 +1058,14 @@ mod cursor_text_tests {
 }
 
 #[cfg(test)]
-mod hero_screen_tests {
+pub(in crate::ui) mod hero_screen_tests {
     use super::*;
     use crate::api::library::{PlaylistSummary, SavedAlbumSummary};
     use crate::state::{AlbumDetailState, ArtistDetailState, PlaylistDetailState};
     use ratatui::{Terminal, backend::TestBackend};
     use std::collections::HashSet;
 
-    fn track(n: usize) -> TrackResult {
+    pub(in crate::ui) fn track(n: usize) -> TrackResult {
         TrackResult {
             uri: format!("spotify:track:{n}"),
             title: format!("\u{65e5}\u{672c}\u{8a9e} title {n}"),
@@ -1076,7 +1076,7 @@ mod hero_screen_tests {
         }
     }
 
-    fn playlist_app(tracks: Fetch<Vec<TrackResult>>) -> AppState {
+    pub(in crate::ui) fn playlist_app(tracks: Fetch<Vec<TrackResult>>) -> AppState {
         let pinned: HashSet<String> = ["spotify:track:2".to_string()].into();
         let mut app = AppState::new(false, HashSet::new(), pinned, 0);
         app.nav.goto(Screen::PlaylistDetail);
@@ -1094,7 +1094,7 @@ mod hero_screen_tests {
         app
     }
 
-    fn album_app(detail: Fetch<crate::api::album::AlbumDetail>) -> AppState {
+    pub(in crate::ui) fn album_app(detail: Fetch<crate::api::album::AlbumDetail>) -> AppState {
         let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
         app.nav.goto(Screen::AlbumDetail);
         app.album_detail = Some(AlbumDetailState {
@@ -1105,7 +1105,7 @@ mod hero_screen_tests {
         app
     }
 
-    fn album() -> crate::api::album::AlbumDetail {
+    pub(in crate::ui) fn album() -> crate::api::album::AlbumDetail {
         crate::api::album::AlbumDetail {
             uri: "spotify:album:a".into(),
             name: "Blue".into(),
@@ -1115,7 +1115,7 @@ mod hero_screen_tests {
         }
     }
 
-    fn artist_app(detail: Fetch<crate::api::artist::ArtistDetail>) -> AppState {
+    pub(in crate::ui) fn artist_app(detail: Fetch<crate::api::artist::ArtistDetail>) -> AppState {
         let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
         app.nav.goto(Screen::ArtistDetail);
         app.artist_detail = Some(ArtistDetailState {
@@ -1126,7 +1126,7 @@ mod hero_screen_tests {
         app
     }
 
-    fn artist() -> crate::api::artist::ArtistDetail {
+    pub(in crate::ui) fn artist() -> crate::api::artist::ArtistDetail {
         crate::api::artist::ArtistDetail {
             uri: "spotify:artist:j".into(),
             name: "Joni".into(),
@@ -1316,7 +1316,7 @@ mod hero_screen_tests {
 }
 
 #[cfg(test)]
-mod list_screen_tests {
+pub(in crate::ui) mod list_screen_tests {
     use super::*;
     use crate::api::devices::DeviceSummary;
     use crate::api::library::PlaylistSummary;
@@ -1363,7 +1363,7 @@ mod list_screen_tests {
         }
     }
 
-    fn library_app() -> AppState {
+    pub(in crate::ui) fn library_app() -> AppState {
         let pinned: HashSet<String> =
             ["spotify:playlist:1".into(), "spotify:playlist:3".into()].into();
         let mut app = AppState::new(false, pinned, HashSet::new(), 0);
@@ -1372,7 +1372,7 @@ mod list_screen_tests {
         app
     }
 
-    fn device(n: usize, active: bool) -> DeviceSummary {
+    pub(in crate::ui) fn device(n: usize, active: bool) -> DeviceSummary {
         DeviceSummary {
             id: format!("d{n}"),
             name: format!("speaker {n}"),
@@ -1382,7 +1382,7 @@ mod list_screen_tests {
         }
     }
 
-    fn devices_app(fetch: Fetch<Vec<DeviceSummary>>) -> AppState {
+    pub(in crate::ui) fn devices_app(fetch: Fetch<Vec<DeviceSummary>>) -> AppState {
         let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
         app.nav.goto(Screen::Devices);
         app.devices.fetch = fetch;
@@ -1400,7 +1400,7 @@ mod list_screen_tests {
         }
     }
 
-    fn search_app() -> AppState {
+    pub(in crate::ui) fn search_app() -> AppState {
         let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
         app.nav.goto(Screen::Search);
         app.search.client_ready = true;

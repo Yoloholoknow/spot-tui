@@ -134,7 +134,7 @@ Hold `Shift` (`Option` in macOS Terminal and iTerm2) while dragging to select.
 
 | Gesture | Action |
 |---------|--------|
-| Click | Select a row; press a button (rail icons, playlists drawer, play/pause, previous, next, like, shuffle, repeat, panel toggles) |
+| Click | Select a row; press a button (rail icons, playlists drawer, play/pause, previous, next, and the like, shuffle and repeat toggles in the panel, or in the bottom bar when the panel is hidden) |
 | Double-click | Play or open the row, as `Enter` does; transfers playback on a device row |
 | Wheel | Move the cursor in the list under the pointer, as `↑` / `↓` |
 | Click or drag | The seek bar seeks where you let go; the volume bar follows the drag |

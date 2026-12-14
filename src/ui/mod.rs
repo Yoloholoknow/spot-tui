@@ -558,15 +558,63 @@ mod shell_render_tests {
         }
     }
 
-    /// An app on `screen`, loaded where an earlier fixture exists.
+    /// An app on `screen` with its data `Ready`, built by the fixtures the
+    /// per-screen tests already use. Help has no data; NowPlaying gets synced
+    /// lyrics so its lines are clickable.
     fn loaded_app(screen: Screen) -> AppState {
-        if TABLE_SCREENS.contains(&screen) {
-            ready_app(screen).0
-        } else {
-            let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
-            app.nav.goto(screen);
-            app
+        use super::now_playing::stage_tests as np;
+        use super::screens::{hero_screen_tests as hero, list_screen_tests as list};
+        match screen {
+            s if TABLE_SCREENS.contains(&s) => ready_app(s).0,
+            Screen::Library => list::library_app(),
+            Screen::Devices => list::devices_app(Fetch::Ready(vec![
+                list::device(0, true),
+                list::device(1, false),
+            ])),
+            Screen::Search => list::search_app(),
+            Screen::PlaylistDetail => {
+                hero::playlist_app(Fetch::Ready((0..4).map(hero::track).collect()))
+            }
+            Screen::AlbumDetail => hero::album_app(Fetch::Ready(hero::album())),
+            Screen::ArtistDetail => hero::artist_app(Fetch::Ready(hero::artist())),
+            Screen::NowPlaying => np::app_with(np::synced(&["one", "two", "three"]), Some(1)),
+            _ => {
+                let mut app = AppState::new(false, HashSet::new(), HashSet::new(), 0);
+                app.nav.goto(screen);
+                app
+            }
         }
+    }
+
+    /// Actions that belong to the rail, panel and bottom bar, not a screen.
+    fn is_chrome(a: &Action) -> bool {
+        matches!(
+            a,
+            Action::None
+                | Action::Goto(_)
+                | Action::OpenDrawer
+                | Action::PlayPause
+                | Action::Next
+                | Action::Prev
+                | Action::SeekTo(_)
+                | Action::SetVolume(_)
+                | Action::ToggleShuffle
+                | Action::ToggleRepeat
+                | Action::ToggleLike
+                | Action::PlayQueueRow(_)
+        )
+    }
+
+    /// Hits that lie inside the main area and are not shell chrome.
+    fn main_area_hits(w: u16, h: u16, app: &AppState) -> Vec<Action> {
+        let main =
+            shell::shell_areas(Rect::new(0, 0, w, h), app.panel_visible, *app.nav.top()).main;
+        frame_hits(w, h, app)
+            .entries()
+            .iter()
+            .filter(|(r, a)| !r.is_empty() && main.contains(r.as_position()) && !is_chrome(a))
+            .map(|(_, a)| a.clone())
+            .collect()
     }
 
     #[test]
@@ -574,11 +622,15 @@ mod shell_render_tests {
         for (i, screen) in SCREENS.into_iter().enumerate() {
             assert_eq!(screen_index(screen), i, "SCREENS order");
             let app = loaded_app(screen);
-            let hits = frame_hits(160, 40, &app);
-            assert!(
-                any_hit(&hits, 160, 40, |_| true),
-                "{screen:?} registered no actions"
-            );
+            let main = main_area_hits(160, 40, &app);
+            if screen == Screen::Help {
+                // Help is read-only: its main area registers nothing, and the
+                // rail and bottom bar are all that is clickable.
+                assert!(main.is_empty(), "Help main area registered {main:?}");
+                assert!(any_hit(&frame_hits(160, 40, &app), 160, 40, |_| true));
+            } else {
+                assert!(!main.is_empty(), "{screen:?} main area registered nothing");
+            }
         }
     }
 

@@ -143,6 +143,12 @@ impl Hits {
         self.entry_at(x, y).map(|(_, a)| a)
     }
 
+    /// Every registered `(rect, action)`, in registration order.
+    #[cfg(test)]
+    pub fn entries(&self) -> &[(Rect, Action)] {
+        &self.entries
+    }
+
     fn entry_at(&self, x: u16, y: u16) -> Option<(Rect, &Action)> {
         let p = ratatui::layout::Position::new(x, y);
         self.entries
